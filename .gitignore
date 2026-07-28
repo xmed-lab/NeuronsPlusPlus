@@ -1,0 +1,34 @@
+# experiment tracking
+wandb/
+swanlog/
+
+# caches / temp
+.cache/
+__pycache__/
+*.pyc
+*debug*
+debugs/
+ossutil_output/
+.ossutil_checkpoint/
+.DS_Store
+
+# notebooks
+*.ipynb
+
+# outputs
+outputs/
+samples/
+EXP/
+
+# weights (must be pre-cached locally)
+pretrained_weights/
+models/
+*.safetensors
+*.ckpt
+
+# datasets
+cc2017_dataset/
+
+# IDE
+.idea/
+.vscode/
