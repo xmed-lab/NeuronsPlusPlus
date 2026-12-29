@@ -74,7 +74,8 @@ def plan(args, stage, devices):
     if video and stage == "4":
         python = args.video_python or "<NPP_VIDEO_PYTHON>"
     launch = [python, "-m", "accelerate.commands.launch", "--num_processes", str(devices),
-              "--num_machines", "1", "--main_process_port", "0"]
+              "--num_machines", "1", "--gpu_ids", "all",
+              "--main_process_port", os.environ.get("MASTER_PORT") or "29500"]
     if devices > 1:
         launch.append("--multi_gpu")
     needed = []

@@ -21,7 +21,7 @@ class Launchers(unittest.TestCase):
         directory = tempfile.TemporaryDirectory(prefix="npp tests ")
         self.addCleanup(directory.cleanup)
         self.cwd = Path(directory.name)
-        self.env = dict(os.environ, NPP_PYTHON=sys.executable, CUDA_VISIBLE_DEVICES="",
+        self.env = dict(os.environ, NPP_PYTHON=sys.executable, CUDA_VISIBLE_DEVICES="", MASTER_PORT="29611",
                         NPP_DATA_ROOT=str(self.cwd / "datasets"),
                         NPP_OUTPUT_ROOT=str(self.cwd / "outputs"),
                         NPP_WEIGHTS_ROOT=str(self.cwd / "weights"),
@@ -48,6 +48,9 @@ class Launchers(unittest.TestCase):
                         cmd = shlex.split(line)
                         target = next(arg for arg in cmd if arg.endswith(".py"))
                         self.assertTrue((ROOT / target).is_file())
+                        if "accelerate.commands.launch" in cmd:
+                            self.assertEqual(cmd[cmd.index("--gpu_ids") + 1], "all")
+                            self.assertEqual(cmd[cmd.index("--main_process_port") + 1], "29611")
                         if kind == "video" and cmd[0] == "[4]":
                             self.assertEqual(cmd[1], self.env["NPP_VIDEO_PYTHON"])
                         if target.startswith(("eval/recon_image", "eval/recon_keyframe", "eval/neuroclips")):

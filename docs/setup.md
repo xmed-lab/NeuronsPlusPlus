@@ -6,6 +6,8 @@
 
 Use Bash, Python 3.11 and Linux with an NVIDIA GPU for reconstruction. The examples use PyTorch 2.5.1 and torchvision 0.20.1. Choose a compatible CUDA build for your driver. Linux dependency resolution and local CPU import checks passed. End-to-end GPU training and inference remain unverified.
 
+For a CPU-only smoke test, run `python -m unittest discover -s tests` from the repository root. This uses only the Python standard library and Bash.
+
 From the repository root, create the **core** environment for all stages except video synthesis.
 
 ```bash
@@ -27,7 +29,7 @@ export NPP_VIDEO_PYTHON="$PWD/.venv/video/bin/python"
 "$NPP_VIDEO_PYTHON" -m pip check
 ```
 
-- Core uses Diffusers 0.23.0. The AnimateDiff pipeline needs 0.11.0. Both pin Hugging Face Hub 0.25.2 for compatibility. The launchers never install packages or change CUDA visibility. Use `CUDA_VISIBLE_DEVICES` to select GPUs.
+- Core uses Diffusers 0.23.0. The AnimateDiff pipeline needs 0.11.0. Both pin Hugging Face Hub 0.25.2 for compatibility. The launchers never install packages or change CUDA visibility. Use `CUDA_VISIBLE_DEVICES` to select GPUs. Set `MASTER_PORT` to an available port for concurrent Accelerate jobs (default 29500).
 - The launchers expose the bundled SGM source on `PYTHONPATH`. For direct Python commands, run `export PYTHONPATH="$PWD:$PWD/generative_models${PYTHONPATH:+:$PYTHONPATH}"` in the repository root. The bundled SGM example requirements are separate.
 - Raw preprocessing needs FFmpeg and a fresh environment with [requirements/preprocess.txt](../requirements/preprocess.txt). Legacy BLIP-2 caption generation additionally needs [LAVIS](https://github.com/salesforce/LAVIS) in a compatible environment. Use core for embedding generation. These optional steps are unnecessary with complete prepared annotations.
 - SwanLab is off by default. Enable it only for authorized runs with the optional package, local credentials and `--use_swanlab` on the training script. Video logging can include images.
@@ -60,7 +62,6 @@ For subject 1, the following commands download the checkpoint and selected data 
 
 ```bash
 python - <<'PY'
-from pathlib import Path
 from shutil import copy2
 from huggingface_hub import hf_hub_download
 from npp_paths import output_root
