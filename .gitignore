@@ -1,34 +1,43 @@
-# experiment tracking
+# Local datasets, third-party model caches and runs (only at checkout root).
+/data/
+/cc2017_dataset/
+/NSD/
+/HCP_preprocessed/
+/pretrained_weights/
+/models/
+/outputs/
+/samples/
+/EXP/
+/check_label/
+*.safetensors
+*.ckpt
+*.pth
+*.pt
+*.bin
+*.tar.gz
+*.zip
+*.log
+
+# Local settings, credentials and subject mappings.
+.env
+.env.*
+!.env.example
+*.local.json
+/configs/local/
+hcp_subjects.json
+
+# Development and tracking artifacts.
 wandb/
 swanlog/
-
-# caches / temp
 .cache/
 __pycache__/
-*.pyc
-*debug*
+*.py[cod]
+.pytest_cache/
+.venv/
 debugs/
 ossutil_output/
 .ossutil_checkpoint/
 .DS_Store
-
-# notebooks
 *.ipynb
-
-# outputs
-outputs/
-samples/
-EXP/
-
-# weights (must be pre-cached locally)
-pretrained_weights/
-models/
-*.safetensors
-*.ckpt
-
-# datasets
-cc2017_dataset/
-
-# IDE
 .idea/
 .vscode/
