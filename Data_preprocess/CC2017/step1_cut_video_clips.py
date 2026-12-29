@@ -1,40 +1,39 @@
-from moviepy.video.io.VideoFileClip import VideoFileClip
+"""Split the CC2017 stimulus movies into two-second clips."""
+
+import argparse
+import sys
+from pathlib import Path
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from npp_paths import data_root, dataset_dir
+
+
 def clip_video(source_file, target_file, start_time, stop_time):
-    """
-    :param source_file: 原视频的路径，mp4格式
-    :param target_file: 生成的目标视频路径，mp4格式
-    :param start_time: 剪切的起始时间点(第start_time秒)
-    :param stop_time: 剪切的结束时间点(第stop_time秒)
-    :return:
-    """
-    source_video = VideoFileClip(source_file)
-    video = source_video.subclip(int(start_time), int(stop_time))  # 执行剪切操作
-    video.write_videofile(target_file)  # 输出文件
-    return
+    from moviepy.video.io.VideoFileClip import VideoFileClip
+
+    with VideoFileClip(str(source_file)) as source:
+        source.subclip(int(start_time), int(stop_time)).write_videofile(str(target_file))
 
 
-source_file_root = '/nfs/nica-datashop/CC2017_Purdue/Stimuli/video_fmri_dataset/stimuli/'
-target_file_root_Train = '/nfs/diskstation/DataStation/public_dataset/CC2017_for_video_reconstruction/stimuli_clips/Train/'
-target_file_root_Test = '/nfs/diskstation/DataStation/public_dataset/CC2017_for_video_reconstruction/stimuli_clips/Test/'
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--raw-root", type=Path, default=data_root() / "CC2017_Purdue")
+    parser.add_argument("--data-root", type=Path, default=dataset_dir("cc2017"))
+    args = parser.parse_args()
 
-#Train_video
-for i in range(18):
-    source_file = source_file_root + 'seg{}.mp4'.format(i + 1)
-    for j in range(240):
-        target_file = target_file_root_Train + 'seg{}_{}.mp4'.format(i+1,j+1)
-        start_time = 2*j
-        stop_time = 2*(j+1)
-        a = clip_video(source_file, target_file, start_time, stop_time)
-        print('')
+    stimuli = args.raw_root / "Stimuli" / "video_fmri_dataset" / "stimuli"
+    if not stimuli.is_dir():
+        parser.error(f"Missing CC2017 stimulus directory: {stimuli}")
+    for split, prefix, count in (("Train", "seg", 18), ("Test", "test", 5)):
+        target = args.data_root / "stimuli_clips" / split
+        target.mkdir(parents=True, exist_ok=True)
+        for movie in range(1, count + 1):
+            source = stimuli / f"{prefix}{movie}.mp4"
+            for j in range(240):
+                name = f"{prefix}{movie}_{j + 1}.mp4"
+                clip_video(source, target / name, 2 * j, 2 * (j + 1))
 
-print("Training set Done")
-#Test_video
-for i in range(5):
-    source_file = source_file_root + 'test{}.mp4'.format(i + 1)
-    for j in range(240):
-        target_file = target_file_root_Test + 'test{}_{}.mp4'.format(i+1,j+1)
-        start_time = 2*j
-        stop_time = 2*(j+1)
-        a = clip_video(source_file, target_file, start_time, stop_time)
 
-print("Testing set Done")
+if __name__ == "__main__":
+    main()

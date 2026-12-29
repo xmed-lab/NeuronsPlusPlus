@@ -1,49 +1,43 @@
-import torch
-import numpy as np
-from generative_models.sgm.modules.encoders.modules import FrozenOpenCLIPEmbedder2 # bigG embedder from OpenCLIP
 import json
-from tqdm import tqdm
+import sys
+from pathlib import Path
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tasks_construction import _common as tasks
 
 
-
-def gen_captions_embeds(mode, clip_embedder):
-    qwen_captions = json.load(open(f'./tasks_construction/qwen_{mode}_caption_tag.json'))
-    all_predcaptions = []
-    all_predcaptions_emb = []
-    for dict in tqdm(qwen_captions):
-        caption = dict['caption']
-        # print(f"\033[92m {caption} \033[0m")
-        all_predcaptions = np.hstack((all_predcaptions, caption))
-
-        _, embedding = clip_embedder(caption)
-        # print(f"\033[91m {embedding.shape} \033[0m")
-        embedding = embedding.cpu()
-        all_predcaptions_emb.append(embedding[0])
+DEFAULT_ANNOTATIONS = Path(__file__).resolve().parent
 
 
-    print(f"\033[92m all_predcaptions {all_predcaptions.shape} \033[0m")
-    torch.save(all_predcaptions, f'{root_dir}/GT_{mode}_caption_qwen.pt')
+def gen_captions_embeds(mode, clip_embedder, root_dir=None, annotations_dir=DEFAULT_ANNOTATIONS):
+    import numpy as np
+    import torch
+    from npp_paths import dataset_dir
 
-    all_predcaptions_emb = torch.stack(all_predcaptions_emb)
-    print(f"\033[92m all_predcaptions_emb {all_predcaptions_emb.shape} \033[0m")
-    torch.save(all_predcaptions_emb, f'{root_dir}/GT_{mode}_caption_qwen_emb.pt')
-
-
-if __name__ == '__main__':
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-
-    root_dir = '/mnt/afs/250010218/HN_Projs/DATASETS/cc2017_dataset/qwen_annotation'
-
-    clip_embedder = FrozenOpenCLIPEmbedder2(
-        arch="ViT-bigG-14",
-        version="laion2b_s39b_b160k",
-        layer="last",
-        legacy=False,
-        always_return_pooled=True,
-        cache_dir="./pretrained_weights"
-    )
-    clip_embedder.to(device)
+    root = Path(root_dir) if root_dir else dataset_dir("cc2017") / "qwen_annotation"
+    source = tasks.require_file(Path(annotations_dir) / f"qwen_{mode}_caption_tag.json")
+    with source.open() as f:
+        captions = [row["caption"] for row in json.load(f)]
+    embeddings = tasks.caption_embeddings(captions, clip_embedder)
+    root.mkdir(parents=True, exist_ok=True)
+    torch.save(np.asarray(captions), root / f"GT_{mode}_caption_qwen.pt")
+    torch.save(embeddings, root / f"GT_{mode}_caption_qwen_emb.pt")
+    print(f"Saved {len(captions)} {mode} captions and embeddings in {root}")
 
 
-    gen_captions_embeds("train", clip_embedder)
-    gen_captions_embeds("test", clip_embedder)
+def main():
+    cli = tasks.parser("Encode the released CC2017 Qwen captions.", "cc2017", weights=True, splits=True)
+    cli.add_argument("--annotations-dir", type=Path, default=DEFAULT_ANNOTATIONS,
+                     help="Folder containing qwen_{train,test}_caption_tag.json.")
+    args = cli.parse_args()
+    for mode in tasks.modes(args.mode):
+        tasks.require_file(args.annotations_dir / f"qwen_{mode}_caption_tag.json")
+    encoder = tasks.load_text_encoder(args.weights_dir)
+    for mode in tasks.modes(args.mode):
+        gen_captions_embeds(mode, encoder, args.data_dir / "qwen_annotation", args.annotations_dir)
+
+
+if __name__ == "__main__":
+    main()

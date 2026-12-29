@@ -1,46 +1,53 @@
 import os
-import numpy as np
-import h5py
+import sys
+from pathlib import Path
 
-ROOT = "/mnt/afs/250010218/HN_Projs/DATASETS/NSD"
-DSET_NAME = "betas"
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-def fix_one(src_path: str, dst_path: str, dset_name: str = "betas"):
-    print(f"\n[INFO] fixing: {src_path}")
-    if not os.path.exists(src_path):
-        print(f"[SKIP] not found: {src_path}")
+from tasks_construction import _common as tasks
+
+
+def fix_one(src_path, dst_path, dset_name="betas"):
+    """Read NSD betas through HDF5's low-level API into little-endian float32."""
+    import h5py
+    import numpy as np
+
+    src_path, dst_path = Path(src_path), Path(dst_path)
+    if not src_path.is_file():
+        print(f"Skipping missing file: {src_path}")
         return
+    if dst_path.resolve() == src_path.resolve():
+        raise ValueError("Source and destination must differ")
 
-    # low-level open (avoid touching dset.dtype)
-    fid = h5py.h5f.open(src_path.encode(), h5py.h5f.ACC_RDONLY)
-    did = h5py.h5d.open(fid, dset_name.encode())
-
-    space = did.get_space()
-    shape = space.get_simple_extent_dims()
-    print("[INFO] shape:", shape)
-
-    arr = np.empty(shape, dtype=np.float32)
-
-    # Force memory dtype = IEEE float32 little-endian
-    did.read(h5py.h5s.ALL, h5py.h5s.ALL, arr, mtype=h5py.h5t.IEEE_F32LE)
-
-    did.close()
-    fid.close()
-
-    # write new file
-    with h5py.File(dst_path, "w") as f:
-        f.create_dataset(dset_name, data=arr, dtype="float32", chunks=True)
-
-    print(f"[OK] saved -> {dst_path}")
+    # Some source beta files have a dtype unsupported by h5py's high-level API.
+    source = h5py.h5f.open(os.fsencode(src_path), h5py.h5f.ACC_RDONLY)
+    try:
+        dataset = h5py.h5d.open(source, dset_name.encode())
+        try:
+            shape = dataset.get_space().get_simple_extent_dims()
+            arr = np.empty(shape, dtype="<f4")
+            dataset.read(h5py.h5s.ALL, h5py.h5s.ALL, arr, mtype=h5py.h5t.IEEE_F32LE)
+        finally:
+            dataset.close()
+    finally:
+        source.close()
+    with h5py.File(dst_path, "w") as target:
+        target.create_dataset(dset_name, data=arr, dtype="float32", chunks=True)
+    print(f"Saved {dst_path}")
 
 
-def batch_fix_subjects(subjects=range(1, 9)):
-    for s in subjects:
-        subj = f"subj{s:02d}"
-        src = os.path.join(ROOT, f"betas_all_{subj}_fp32_renorm.hdf5")
-        dst = os.path.join(ROOT, f"betas_all_{subj}_fp32_renorm_fixed.h5")
-        fix_one(src, dst, dset_name=DSET_NAME)
+def batch_fix_subjects(subjects=range(1, 9), root_dir=None):
+    from npp_paths import dataset_dir
+
+    root = Path(root_dir) if root_dir else dataset_dir("nsd")
+    for subject in subjects:
+        stem = f"betas_all_subj{subject:02d}_fp32_renorm"
+        fix_one(root / f"{stem}.hdf5", root / f"{stem}_fixed.h5")
 
 
 if __name__ == "__main__":
-    batch_fix_subjects(range(1, 9))
+    cli = tasks.parser("Write float32 copies of selected NSD beta datasets.", "nsd")
+    cli.add_argument("--subjects", nargs="+", type=int, choices=range(1, 9), default=range(1, 9))
+    args = cli.parse_args()
+    batch_fix_subjects(args.subjects, args.data_dir)

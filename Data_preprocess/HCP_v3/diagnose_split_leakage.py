@@ -1,49 +1,20 @@
-"""
-HCP train/test split leakage diagnostics.
+"""Measure within-movie temporal distance between HCP training and test clips.
 
-Why
----
-HCP clips are 1-second segments cut *sequentially* from four movies
-(movie1=728, movie2=792, movie3=745, movie4=775 clips; 3040 total). The current
-split (step6_split_dataset.py) shuffles np.arange(3040) and takes 10% as test,
-so temporally adjacent clips land on opposite sides of the split. Combined with
-the ~4 s hemodynamic (HRF) lag, a test clip's fMRI overlaps the BOLD response to
-its neighbours that are in the training set -> optimistic test scores. The 2-way
-gain on HCP (+0.053) is exactly where this would inflate results.
-
-This script quantifies the leakage WITHOUT retraining, by reconstructing each
-clip's (movie, second-within-movie) coordinate from clip_times_24.npy and the
-known per-movie clip counts, then measuring:
-
-  (1) train/test temporal adjacency: for every test clip, the gap (in seconds,
-      within the same movie) to the nearest *training* clip. A gap <= HRF lag
-      means direct BOLD contamination.
-  (2) fraction of test clips that have at least one training clip within an
-      `embargo` window on either side.
-  (3) optional fMRI-based check: correlation between each test clip's response
-      and its temporally-adjacent training clip's response (if the per-subject
-      fMRI tensors and split ids are available locally).
-
-Usage
------
-  # split-geometry diagnostics only (needs just the split json + clip_times):
-  python Data_preprocess/HCP_v3/diagnose_split_leakage.py \
-      --split-json /path/to/hcp_train_test_split.json
-
-  # also run the fMRI-correlation check:
-  python Data_preprocess/HCP_v3/diagnose_split_leakage.py \
-      --split-json /path/to/hcp_train_test_split.json \
-      --data-root /path/to/HCP_preprocessed --subj 1
-
-If --split-json is omitted, the script regenerates the *current* random split
-in-memory (seed 42, 10%) so you can inspect leakage even before any files exist.
+By default, inspect hcp_train_test_split_used.json in the preprocessed
+directory. Pass --split-json to inspect the step6b split before slicing.
+Use --legacy-random only for a comparison with the earlier random split.
+The optional correlation check uses the full tensor from step5.
 """
 
-import os
-import json
 import argparse
+import json
+import os
+import sys
+from pathlib import Path
 
-import numpy as np
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from npp_paths import dataset_dir
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Per-movie clip counts (seconds), in clip-id order. movie1: ids 1..728, etc.
@@ -59,6 +30,8 @@ def build_clip_coords(clip_times_path=None):
     running index inside that movie. clip_times_24.npy is used only to validate
     the per-movie counts.
     """
+    import numpy as np
+
     movie_of = []
     sec_of = []
     for m, n in enumerate(MOVIE_COUNTS):
@@ -67,7 +40,7 @@ def build_clip_coords(clip_times_path=None):
     movie_of = np.asarray(movie_of, dtype=np.int64)
     sec_of = np.asarray(sec_of, dtype=np.int64)
 
-    if clip_times_path and os.path.exists(clip_times_path):
+    if clip_times_path:
         c = np.load(clip_times_path, allow_pickle=True).item()
         counts = []
         for k in ['1', '2', '3', '4']:
@@ -88,6 +61,8 @@ def build_clip_coords(clip_times_path=None):
 
 def current_random_split(num=3040, ratio=0.1, seed=42):
     """Reproduce step6's shuffle-then-cut split in-memory."""
+    import numpy as np
+
     rng = np.random.RandomState(seed)
     ids = np.arange(num)
     rng.shuffle(ids)
@@ -97,10 +72,10 @@ def current_random_split(num=3040, ratio=0.1, seed=42):
 
 def temporal_gap_diagnostics(train_ids, test_ids, movie_of, sec_of, embargo):
     """For each test clip, nearest-train temporal gap (same movie, in seconds)."""
+    import numpy as np
+
     train_ids = np.asarray(train_ids)
     test_ids = np.asarray(test_ids)
-    is_train = np.zeros(movie_of.size, dtype=bool)
-    is_train[train_ids] = True
 
     # Group training seconds by movie for fast nearest-neighbour lookup.
     train_secs_by_movie = {}
@@ -137,18 +112,17 @@ def temporal_gap_diagnostics(train_ids, test_ids, movie_of, sec_of, embargo):
 
 
 def fmri_adjacency_corr(train_ids, test_ids, movie_of, sec_of, data_root, subj):
-    """Pearson r between each test clip's fMRI and its nearest *adjacent*
-    training clip's fMRI (gap <= HRF lag). High r => the test response is
-    largely explained by a training clip => leakage.
-    """
-    import torch
-    full_path = os.path.join(data_root, f'{ {1:"100610",2:"102816",3:"104416"}[subj] }',
-                             f'{ {1:"100610",2:"102816",3:"104416"}[subj] }_train_fmri.pt')
-    # step5 writes the *full* 3040-clip tensor as <hcp_id>_train_fmri.pt
-    if not os.path.exists(full_path):
-        print(f'  [skip] fMRI check: {full_path} not found.')
+    """Compare each test clip with its nearest training clip within the lag window."""
+    import numpy as np
+
+    alias = f"subj0{subj}"
+    full_path = Path(data_root) / alias / f"{alias}_train_fmri.pt"
+    if not full_path.is_file():
+        print(f"Skipping fMRI check: no full tensor for {alias} from step5.")
         return None
-    fmri = torch.load(full_path, map_location='cpu').float().numpy()
+
+    import torch
+    fmri = torch.load(full_path, map_location="cpu", weights_only=True).float().numpy()
     if fmri.shape[0] != movie_of.size:
         print(f'  [skip] fMRI check: tensor has {fmri.shape[0]} clips, '
               f'expected {movie_of.size}.')
@@ -188,33 +162,40 @@ def fmri_adjacency_corr(train_ids, test_ids, movie_of, sec_of, data_root, subj):
 
 def main():
     ap = argparse.ArgumentParser(description='Diagnose HCP split leakage.')
-    ap.add_argument('--split-json', type=str, default=None,
-                    help='hcp_train_test_split.json; if omitted, regenerates the '
-                         'current random split in-memory.')
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument('--split-json', type=Path,
+                       help='Split JSON. Default: hcp_train_test_split_used.json.')
+    group.add_argument('--legacy-random', action='store_true',
+                       help='Compare against the earlier random split (seed 42, 10%% test).')
     ap.add_argument('--clip-times', type=str,
                     default=os.path.join(HERE, 'clip_times_24.npy'))
     ap.add_argument('--embargo', type=int, default=HRF_LAG_SEC,
                     help='Embargo window in seconds for the within-embargo metric '
                          f'(default {HRF_LAG_SEC} = HRF lag).')
-    ap.add_argument('--data-root', type=str, default=None,
-                    help='HCP_preprocessed root, to enable the fMRI-corr check.')
-    ap.add_argument('--subj', type=int, default=1)
+    ap.add_argument('--data-root', type=Path, default=None,
+                    help='HCP preprocessing directory. Also enables the fMRI check.')
+    ap.add_argument('--subj', type=int, choices=[1, 2, 3], default=1)
+    ap.add_argument('--dry-run', action='store_true', help='Report without writing JSON.')
     args = ap.parse_args()
-
+    if args.embargo < 0:
+        ap.error("--embargo must be nonnegative")
+    root = args.data_root or dataset_dir("hcp")
+    if not Path(args.clip_times).is_file():
+        ap.error("Missing clip times. Supply the trusted clip_times_24.npy file.")
     movie_of, sec_of = build_clip_coords(args.clip_times)
-    print(f'Clips: {movie_of.size} total; per-movie {MOVIE_COUNTS}; HRF lag {HRF_LAG_SEC}s\n')
-
-    if args.split_json and os.path.exists(args.split_json):
-        with open(args.split_json) as f:
-            sp = json.load(f)
-        train_ids, test_ids = sp['train'], sp['test']
-        print(f'Loaded split: {args.split_json}')
-    else:
+    if args.legacy_random:
         train_ids, test_ids = current_random_split(movie_of.size)
-        print('No split json given -> reproducing current random split (seed 42, 10%).')
-    print(f'  train={len(train_ids)}  test={len(test_ids)}\n')
+        print("Legacy random split (seed 42, 10% test).")
+    else:
+        args.split_json = args.split_json or root / "hcp_train_test_split_used.json"
+        if not args.split_json.is_file():
+            ap.error(f"Missing split: {args.split_json}. Supply --split-json or run step6.")
+        sp = json.loads(args.split_json.read_text(encoding="utf-8"))
+        train_ids, test_ids = sp["train"], sp["test"]
+        print(f"Loaded split: {args.split_json.name}")
+    print(f"Clips: {movie_of.size} total, {len(train_ids)} train, {len(test_ids)} test")
 
-    stats, gaps = temporal_gap_diagnostics(
+    stats, _ = temporal_gap_diagnostics(
         train_ids, test_ids, movie_of, sec_of, args.embargo)
 
     print('=' * 64)
@@ -225,40 +206,32 @@ def main():
           f"{stats['gap_min']:.0f}s / {stats['gap_median']:.0f}s")
     print(f"  test clips touching a train clip within:")
     print(f"     1 s (immediate neighbour)       : {stats['frac_immediate_neighbor']*100:5.1f}%")
-    print(f"     {HRF_LAG_SEC} s (HRF lag, direct BOLD overlap): {stats['frac_within_hrf']*100:5.1f}%")
+    print(f"     {HRF_LAG_SEC} s (HRF lag): {stats['frac_within_hrf']*100:5.1f}%")
     print(f"     {args.embargo} s (embargo window)            : {stats['frac_within_embargo']*100:5.1f}%")
     print('=' * 64)
-    if stats['frac_within_hrf'] > 0.5:
-        print('VERDICT: severe leakage — the majority of test clips have a training '
-              'clip within the HRF lag. A group-aware re-split is warranted.')
-    elif stats['frac_within_hrf'] > 0.1:
-        print('VERDICT: non-trivial leakage — report a block-split robustness check '
-              'and soften HCP claims.')
-    else:
-        print('VERDICT: limited temporal adjacency leakage.')
-    print()
-
+    out = {"split_json": args.split_json.name if args.split_json else None,
+           "legacy_random": args.legacy_random, "embargo_sec": args.embargo,
+           "hrf_lag_sec": HRF_LAG_SEC, "temporal": stats}
     if args.data_root:
         print('fMRI-based adjacency correlation check')
         print('-' * 64)
         fc = fmri_adjacency_corr(train_ids, test_ids, movie_of, sec_of,
                                  args.data_root, args.subj)
         if fc:
+            out["fmri"] = fc
             print(f"  adjacent train/test pairs          : {fc['n_pairs']}")
             print(f"  fMRI corr  mean / median / p90     : "
                   f"{fc['adj_corr_mean']:.3f} / {fc['adj_corr_median']:.3f} / "
                   f"{fc['adj_corr_p90']:.3f}")
         print()
 
-    # Persist a JSON next to the split for the paper appendix.
-    out = {'split_json': args.split_json, 'embargo_sec': args.embargo,
-           'hrf_lag_sec': HRF_LAG_SEC, 'temporal': stats}
-    out_path = os.path.join(
-        os.path.dirname(args.split_json) if args.split_json else HERE,
-        'split_leakage_diagnostics.json')
-    with open(out_path, 'w') as f:
-        json.dump(out, f, indent=2)
-    print(f'Wrote {out_path}')
+    if args.dry_run:
+        return
+    target = args.split_json.parent if args.split_json else root
+    target.mkdir(parents=True, exist_ok=True)
+    name = "legacy_split_diagnostics.json" if args.legacy_random else "split_leakage_diagnostics.json"
+    (target / name).write_text(json.dumps(out, indent=2), encoding="utf-8")
+    print(f"Wrote {name}")
 
 
 if __name__ == '__main__':

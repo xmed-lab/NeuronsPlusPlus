@@ -1,46 +1,22 @@
-"""
-Group-aware, embargoed HCP train/test re-split (leakage-free).
+"""Generate an HCP split with temporal blocks and an exclusion gap.
 
-Replaces the random shuffle-then-cut split (step6) that causes severe temporal
-leakage (see diagnose_split_leakage.py: 100% of test clips have a training clip
-within the 4 s HRF lag).
+Within each movie, choose whole blocks of clips for testing. Exclude
+training clips within the requested number of seconds of any test clip.
+The defaults yield 355 held-out clips across the four movies.
 
-Strategy
---------
-Clips are 1-second segments laid out movie-by-movie in id order
-(movie1=728, movie2=792, movie3=745, movie4=775; 3040 total). We:
-
-  1. Split *within each movie* so all four movies are represented in both sets
-     (group-aware by movie, and the test set is not dominated by one film).
-  2. Within a movie, cut the timeline into contiguous BLOCKS of `block_sec`
-     seconds and assign whole blocks to train/test. Adjacent clips therefore
-     stay on the same side except at block boundaries.
-  3. At every train/test boundary, drop an EMBARGO of `embargo_sec` clips from
-     the *training* side so that no retained training clip lies within the HRF
-     lag of a test clip. This removes the residual boundary leakage.
-
-The result is written in the SAME format as step6 (hcp_train_test_split.json,
-hcp_train_ids.npy, hcp_test_ids.npy) plus a *_groupaware suffix, so the rest of
-step6's data-slicing logic (or a re-run of step6 reading these ids) is unchanged.
-
-Usage
------
-  python Data_preprocess/HCP_v3/step6b_group_aware_split.py \
-      --data-root /path/to/HCP_preprocessed \
-      --test-ratio 0.1 --block-sec 30 --embargo-sec 4 --seed 42
-
-Then re-run the downstream slicing for these ids (fMRI / frames / captions /
-masks) exactly as step6 does, and regenerate CLIP embeds / key objects.
-Verify with:
-  python Data_preprocess/HCP_v3/diagnose_split_leakage.py \
-      --split-json /path/to/HCP_preprocessed/hcp_train_test_split_groupaware.json
+Run step6_split_dataset.py to slice the tensors and diagnose_split_leakage.py
+to verify the resulting clip IDs.
 """
 
-import os
-import json
 import argparse
+import json
+import os
+import sys
+from pathlib import Path
 
-import numpy as np
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from npp_paths import dataset_dir
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MOVIE_COUNTS = [728, 792, 745, 775]  # clips per movie, in id order
@@ -48,7 +24,9 @@ MOVIE_COUNTS = [728, 792, 745, 775]  # clips per movie, in id order
 
 def build_movie_index(clip_times_path=None, counts=MOVIE_COUNTS):
     """0-based clip id -> movie index, validating against clip_times if present."""
-    if clip_times_path and os.path.exists(clip_times_path):
+    import numpy as np
+
+    if clip_times_path:
         c = np.load(clip_times_path, allow_pickle=True).item()
         got = []
         for k in ['1', '2', '3', '4']:
@@ -71,6 +49,8 @@ def split_one_movie(n, test_ratio, block_sec, embargo_sec, rng):
     embargo of embargo_sec clips is removed from the training side of every
     train/test boundary so no training clip is within the HRF lag of a test clip.
     """
+    import numpy as np
+
     n_blocks = int(np.ceil(n / block_sec))
     block_ids = np.arange(n_blocks)
     # Choose test blocks at random (whole-block), targeting test_ratio of clips.
@@ -105,9 +85,8 @@ def split_one_movie(n, test_ratio, block_sec, embargo_sec, rng):
 
 def main():
     ap = argparse.ArgumentParser(description='Group-aware embargoed HCP re-split.')
-    ap.add_argument('--data-root', type=str,
-                    default='/mnt/afs/share/HN_Projs/DATASETS/HCP_preprocessed',
-                    help='Where to write the split files (same as step6 DATA_ROOT).')
+    ap.add_argument('--data-root', type=Path, default=dataset_dir("hcp"),
+                    help='Output directory shared with step6.')
     ap.add_argument('--clip-times', type=str,
                     default=os.path.join(HERE, 'clip_times_24.npy'))
     ap.add_argument('--test-ratio', type=float, default=0.1)
@@ -119,6 +98,12 @@ def main():
     ap.add_argument('--dry-run', action='store_true',
                     help='Compute and report the split without writing files.')
     args = ap.parse_args()
+
+    if not 0 < args.test_ratio < 1 or args.block_sec <= 0 or args.embargo_sec < 0:
+        ap.error("Use 0 < test ratio < 1, positive blocks and a nonnegative embargo.")
+    if not Path(args.clip_times).is_file():
+        ap.error("Missing clip times. Supply the trusted clip_times_24.npy file.")
+    import numpy as np
 
     movie_of, counts = build_movie_index(args.clip_times)
     total = int(movie_of.size)
@@ -139,6 +124,8 @@ def main():
               f'test={te_local.size:3d}  embargoed(dropped)={emb:3d}')
         offset += n
 
+    if not train_ids or not test_ids:
+        ap.error("Split parameters produce an empty training or test set.")
     train_ids = sorted(train_ids)
     test_ids = sorted(test_ids)
     print('-' * 64)
@@ -177,8 +164,7 @@ def main():
             np.array(test_ids))
     print(f'\nWrote:\n  {jpath}\n'
           f'  hcp_train_ids_groupaware.npy / hcp_test_ids_groupaware.npy')
-    print('\nNext: re-run step6 data slicing using these ids (or point step6 at '
-          'this json), then regenerate CLIP embeds / key objects, and retrain.')
+    print("Next: run step6_split_dataset.py with the same data root.")
 
 
 if __name__ == '__main__':

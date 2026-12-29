@@ -1,18 +1,11 @@
-# -*- coding: utf-8 -*-
-# @Time    : 2025/3/16 21:52
-# @Author  : Haonan Wang
-# @File    : download_data.py
-# @Software: PyCharm
+import sys
+from pathlib import Path
 
-import os
-from huggingface_hub import snapshot_download
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tasks_construction import _common as tasks
 
 
-snapshot_download(
-    repo_id="McGregorW/NSD",
-    repo_type="dataset",
-    local_dir="/mnt/afs/250010218/HN_Projs/DATASETS/NSD",
-    local_dir_use_symlinks=False,
-    token = os.environ.get("HF_TOKEN"),
-    #allow_patterns=["masks/*", "qwen_annotation/*"],
-)
+if __name__ == "__main__":
+    tasks.download("McGregorW/NSD", "nsd")

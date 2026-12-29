@@ -1,24 +1,41 @@
-from moviepy.editor import VideoFileClip
-from PIL import Image
-import os
-from tqdm import tqdm
+"""Extract eight frames per HCP movie clip."""
 
-def get_frames(video_path,target_path,width,height):
-    clip = VideoFileClip(video_path, target_resolution=(width,height), resize_algorithm='bilinear')
-    os.makedirs(target_path, exist_ok=True)
+import argparse
+import sys
+from pathlib import Path
 
-    for i, frame in enumerate(clip.iter_frames()):
-        if i % 3 == 0 and i != 24:
-            im = Image.fromarray(frame)
-            im.save(target_path + "/%07d.jpg" % i)
-    return
-
-videopath_root = '/mnt/afs/share/HN_Projs/DATASETS/HCP_preprocessed/Stumuli_videos/'
-frames_save_root = '/mnt/afs/share/HN_Projs/DATASETS/HCP_preprocessed/video_frames/'
-os.makedirs("/mnt/afs/share/HN_Projs/DATASETS/HCP_preprocessed/video_frames/", exist_ok=True)
-for i in tqdm(range(3040)):
-    video_path = videopath_root + 'clip_{}.mp4'.format(i+1)
-    frame_path = frames_save_root + 'video{}_frames'.format(i+1)
-    get_frames(video_path, frame_path, 512, 512)
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from npp_paths import dataset_dir
 
 
+def get_frames(video_path, target_path, width, height):
+    from moviepy.video.io.VideoFileClip import VideoFileClip
+    from PIL import Image
+
+    target = Path(target_path)
+    target.mkdir(parents=True, exist_ok=True)
+    with VideoFileClip(str(video_path), target_resolution=(width, height),
+                       resize_algorithm="bilinear") as clip:
+        for i, frame in enumerate(clip.iter_frames()):
+            if i % 3 == 0 and i < 24:
+                Image.fromarray(frame).save(target / f"{i:07d}.jpg")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-root", type=Path, default=dataset_dir("hcp"))
+    args = parser.parse_args()
+
+    from tqdm import tqdm
+
+    for index in tqdm(range(1, 3041)):
+        video = args.data_root / "Stumuli_videos" / f"clip_{index}.mp4"
+        if not video.is_file():
+            parser.error(f"Missing clip: {video}")
+        frames = args.data_root / "video_frames" / f"video{index}_frames"
+        get_frames(video, frames, 512, 512)
+
+
+if __name__ == "__main__":
+    main()

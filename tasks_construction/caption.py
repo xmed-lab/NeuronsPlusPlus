@@ -1,41 +1,51 @@
-from PIL import Image
-from torchvision import transforms
-from transformers import Blip2Processor, Blip2ForConditionalGeneration
-import torch
-import numpy as np
-import h5py
-from tqdm import tqdm
+import sys
+from pathlib import Path
 
-device = "cuda" if torch.cuda.is_available() else "cpu"
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-root_dir = '/suanfs/usrhome/hnwang/Datasets/NSD'
+from tasks_construction import _common as tasks
 
 
-processor = Blip2Processor.from_pretrained("Salesforce/blip2-opt-2.7b", revision="51572668da0eb669e01a189dc22abe6088589a24", cache_dir='./pretrained_weights')
-model = Blip2ForConditionalGeneration.from_pretrained(
-    "Salesforce/blip2-opt-2.7b", revision="51572668da0eb669e01a189dc22abe6088589a24", cache_dir='./pretrained_weights', torch_dtype=torch.float16
-)
-model.to(device)
+def main():
+    args = tasks.parser("Caption NSD images with BLIP-2.", "nsd", weights=True).parse_args()
+    source = tasks.require_file(args.data_dir / "coco_images_224_float16.hdf5")
 
-f = h5py.File(f'{root_dir}/coco_images_224_float16.hdf5', 'r')
-images = f['images']
-print(images.shape)
-all_predcaptions = []
-for i in tqdm(range(images.shape[0])):
-    x = images[i].reshape(224, 224, 3)
-    x = (x * 255).astype(np.uint8)
-    # print(f"\033[92m i {x.shape, x.max(), x.min()} \033[0m")
+    import h5py
+    import numpy as np
+    import torch
+    from PIL import Image
+    from tqdm import tqdm
+    from transformers import Blip2ForConditionalGeneration, Blip2Processor
 
-    x = transforms.ToPILImage()(x)
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    dtype = torch.float16 if device == "cuda" else torch.float32
+    name = "Salesforce/blip2-opt-2.7b"
+    options = dict(revision="51572668da0eb669e01a189dc22abe6088589a24",
+                   cache_dir=str(args.weights_dir))
+    processor = Blip2Processor.from_pretrained(name, **options)
+    model = Blip2ForConditionalGeneration.from_pretrained(
+        name, torch_dtype=dtype, **options
+    ).to(device).eval()
 
-    # print(f"\033[92m {np.array(x).shape} \033[0m")
+    captions = []
+    with h5py.File(source, "r") as data, torch.no_grad():
+        images = data["images"]
+        for i in tqdm(range(len(images))):
+            pixels = images[i]
+            if pixels.shape == (3, 224, 224):
+                pixels = pixels.transpose(1, 2, 0)
+            else:
+                pixels = pixels.reshape(224, 224, 3)
+            image = Image.fromarray((pixels * 255).astype(np.uint8))
+            inputs = processor(images=image, return_tensors="pt").to(device, dtype)
+            generated = model.generate(**inputs)
+            captions.append(processor.batch_decode(generated, skip_special_tokens=True)[0].strip())
 
-    inputs = processor(images=x, return_tensors="pt").to(device, torch.float16)
+    target = args.data_dir / "coco_image_caption.pt"
+    torch.save(np.asarray(captions), target)
+    print(f"Saved {len(captions)} captions to {target}")
 
-    generated_ids = model.generate(**inputs)
-    generated_text = processor.batch_decode(generated_ids, skip_special_tokens=True)[0].strip()
-    all_predcaptions = np.hstack((all_predcaptions, generated_text))
-    print(f"\033[92m {generated_text, all_predcaptions.shape} \033[0m")
 
-torch.save(all_predcaptions, f'{root_dir}/coco_image_caption.pt')
-
+if __name__ == "__main__":
+    main()

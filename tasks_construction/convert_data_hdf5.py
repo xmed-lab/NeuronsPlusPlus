@@ -1,31 +1,38 @@
-import torch
-import h5py
-import numpy as np
+import sys
+from pathlib import Path
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tasks_construction import _common as tasks
 
 
-# mode = "train"
-mode = "test"
+def main():
+    cli = tasks.parser("Convert one CC2017 fMRI tensor to compressed HDF5.", "cc2017")
+    cli.add_argument("--mode", choices=("train", "test"), default="test")
+    cli.add_argument("--subj", type=int, choices=(1, 2, 3), default=1)
+    cli.add_argument("--input", type=Path, help="Override the source tensor.")
+    cli.add_argument("--output", type=Path, help="Override the destination HDF5 file.")
+    args = cli.parse_args()
+    source = args.input or args.data_dir / "fmri" / f"subject{args.subj}_{args.mode}_fmri.pt"
+    if args.input is None and not source.exists():
+        source = args.data_dir / f"subj{args.subj:02d}_{args.mode}_fmri.pt"
+    tasks.require_file(source)
+    target = args.output or source.with_suffix(".h5")
+    if source.resolve() == target.resolve():
+        cli.error("Input and output must be different files.")
 
-subj = 1
+    import h5py
+    import torch
 
-pt_path = f"/suanfs/usrhome/hnwang/NeuronsV2/cc2017_dataset/fmri/subject{subj}_{mode}_fmri.pt"   # 你的原始 .pt 文件
-h5_path = f"/suanfs/usrhome/hnwang/NeuronsV2/cc2017_dataset/fmri/subject{subj}_{mode}_fmri.h5"   # 输出 HDF5 文件
+    tensor = torch.load(source, map_location="cpu")
+    if isinstance(tensor, torch.Tensor):
+        tensor = tensor.numpy()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with h5py.File(target, "w") as f:
+        f.create_dataset("fmri", data=tensor, compression="gzip", chunks=True)
+    print(f"Saved {target}")
 
-print(f"Loading {pt_path} ...")
-data = torch.load(pt_path, map_location="cpu")
 
-# 如果是 Tensor，先转 numpy
-if isinstance(data, torch.Tensor):
-    data = data.numpy()
-
-# 写入 HDF5，开启压缩 + 分块
-print(f"Saving to {h5_path} ...")
-with h5py.File(h5_path, "w") as f:
-    f.create_dataset(
-        "fmri",
-        data=data,
-        compression="gzip",   # 压缩
-        chunks=True           # 开启分块存储，支持按需读取
-    )
-
-print("✅ Done!")
+if __name__ == "__main__":
+    main()

@@ -1,12 +1,16 @@
-import numpy as np
-from collections import defaultdict
-from PIL import Image
 import json
 import os
 import re
-import torch
-import matplotlib.pyplot as plt
-from tqdm import tqdm
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tasks_construction import _common as tasks
+from npp_paths import dataset_dir, output_root
+
 
 all_list = ['trunk', 'hoodie', 'railroad track', 'beach', 'bone', 'tag', 'water', 'baseball player', 'toy', 'thong', 'angelfish',
  'helm', 'trailer', 'owl', 'man', 'clothing', 'rack', 'bag', 'pearl', 'tank', 'blazer', 'ground', 'tugboat', 'tie',
@@ -145,6 +149,9 @@ def load_masks_from_png(mask_dir, json_data):
     :param json_data: JSON data containing category information.
     :return: Masks and category information organized by video and frame.
     """
+    import numpy as np
+    from PIL import Image
+
     masks = {}
 
     # Iterate through all PNG files in the mask directory
@@ -153,7 +160,7 @@ def load_masks_from_png(mask_dir, json_data):
             continue
 
         # Parse the filename to extract video_id, frame_id, and label
-        match = re.match(r"mask_(\d+)_f(\d+)_(\d+).png", mask_file)
+        match = re.match(r"mask_(\d+)_f(\d+)_(\d+)\.png$", mask_file)
         if not match:
             continue
 
@@ -163,8 +170,8 @@ def load_masks_from_png(mask_dir, json_data):
 
         # Load the PNG file
         mask_path = os.path.join(mask_dir, mask_file)
-        mask_image = Image.open(mask_path)
-        mask_array = np.array(mask_image)  # Convert to numpy array
+        with Image.open(mask_path) as image:
+            mask_array = np.array(image)
 
         # Get category name
         mask_key = f"mask_{video_id}_f{frame_id}"
@@ -194,6 +201,8 @@ def calculate_center(segmentation):
     :param segmentation: Segmentation mask with shape (H, W).
     :return: Object's center point coordinates (x, y).
     """
+    import numpy as np
+
     y_indices, x_indices = np.where(segmentation > 0)  # Assume non-zero values in mask represent the object
     if len(y_indices) == 0:
         return None
@@ -209,6 +218,8 @@ def select_key_objects_for_video(video_masks, top_k=3):
     :param top_k: Return the top k key objects.
     :return: List of key object names.
     """
+    import numpy as np
+
     # Store inter-frame changes for each object
     object_changes = defaultdict(float)
     # Store size (area ratio) for each object
@@ -283,10 +294,12 @@ def select_key_objects_for_all_videos_old(masks, images, top_k=3):
     :param top_k: Return the top k key objects.
     :return: Dictionary where keys are video IDs and values are the key object lists for that video.
     """
-    video_key_objects = {}
+    import matplotlib.pyplot as plt
+    from tqdm import tqdm
 
-    # Create directory to save images
-    os.makedirs("./vis_key_object", exist_ok=True)
+    video_key_objects = {}
+    vis_dir = output_root() / "vis_key_object"
+    vis_dir.mkdir(parents=True, exist_ok=True)
 
     # Iterate through each video
     for video_id, video_masks in tqdm(masks.items()):
@@ -315,8 +328,7 @@ def select_key_objects_for_all_videos_old(masks, images, top_k=3):
                     ax[1].axis("off")
 
                     # Save image
-                    print(f"\033[92m saving ./vis_key_object/{image_idx}_{mask_info['category']}.jpg\033[0m")
-                    plt.savefig(f"./vis_key_object/{image_idx}_{mask_info['category']}.jpg")
+                    plt.savefig(vis_dir / f"{image_idx}_{label}.jpg")
                     plt.close()
 
     return video_key_objects
@@ -326,13 +338,17 @@ def select_key_objects_for_all_videos(masks, images, top_k=1, save_vis=False, nu
     """
     Select key objects for all videos and store each video's key objects and masks for all frames.
     :param masks: Mask and category information organized by video and frame.
-    :param images: Video frame images with shape [num_videos, 3, H, W].
+    :param images: Frame images [num_videos, 3, H, W], required only for save_vis.
     :param top_k: Return the top k key objects.
     :param save_vis: Whether to save visualization images.
     :param num_videos: Number of videos (auto-detect if None).
     :param num_frames: Number of frames per video (auto-detect if None).
     :return: Dictionary where keys are video IDs and values are key object information (including category and masks for all frames).
     """
+    import numpy as np
+    import torch
+    from tqdm import tqdm
+
     # 自动检测帧数
     if num_frames is None:
         # 从第一个视频的帧数推断
@@ -347,11 +363,14 @@ def select_key_objects_for_all_videos(masks, images, top_k=1, save_vis=False, nu
     video_id_to_idx = {vid: idx for idx, vid in enumerate(video_ids)}
 
     video_key_objects = {}
-    all_masks = np.zeros((num_videos_actual, num_frames, 224, 224))  # 使用实际视频数
+    all_masks = np.zeros((num_videos_actual, num_frames, 224, 224), dtype=np.float32)  # 使用实际视频数
 
     # Create directory to save images
     if save_vis:
-        os.makedirs("./vis_key_object", exist_ok=True)
+        import matplotlib.pyplot as plt
+
+        vis_dir = output_root() / "vis_key_object"
+        vis_dir.mkdir(parents=True, exist_ok=True)
 
     # Iterate through each video
     for video_id, video_masks in tqdm(masks.items()):
@@ -410,108 +429,39 @@ def select_key_objects_for_all_videos(masks, images, top_k=1, save_vis=False, nu
                         ax[1].axis("off")
 
                         # Save image
-                        plt.savefig(f"./vis_key_object/{video_id}_{key_object_category}.jpg")
+                        plt.savefig(vis_dir / f"{video_id}.jpg")
                         plt.close()
 
-    # Convert all videos' masks to torch.tensor
-    all_masks = torch.tensor(all_masks, dtype=torch.float32)
-
-    return video_key_objects, all_masks
+    return video_key_objects, torch.from_numpy(all_masks)
 
 
-if __name__ == '__main__':
-    import argparse
+def main():
+    cli = tasks.parser("Select key objects from video segmentation masks.", None, splits=True)
+    args = cli.parse_args()
+    root = (args.data_dir or dataset_dir(args.dataset)) / "masks"
+    frames = 6 if args.dataset == "cc2017" else 8
+    for mode in tasks.modes(args.mode):
+        suffix = f"{mode}_qwen_video" if args.dataset == "cc2017" else f"hcp_{mode}"
+        source = tasks.require_file(root / f"mask_cls_dict_{suffix}.json")
+        mask_dir = root / f"mask_cls_{suffix}"
+        if not mask_dir.is_dir():
+            cli.error(f"Mask directory not found: {mask_dir}")
+        with source.open() as f:
+            masks = load_masks_from_png(mask_dir, json.load(f))
+        if not masks:
+            cli.error(f"No PNG masks matched {source.name} in {mask_dir}")
 
-    parser = argparse.ArgumentParser(description='从视频分割 mask 中选取 key object')
-    parser.add_argument('--dataset', type=str, default='cc2017', choices=['cc2017', 'hcp'],
-                        help='数据集: cc2017 或 hcp')
-    parser.add_argument('--mode', type=str, default='all',
-                        help='处理模式: train, test, 或 all (默认处理所有)')
-    args = parser.parse_args()
+        import torch
 
-    print(f"\033[92m all_list {len(all_list)} \033[0m")
-    print(f"\033[92m BACKGROUND_CATEGORIES {len(list(set(BACKGROUND_CATEGORIES)))} \033[0m")
-    print(f"\033[92m FOREGROUND_CATEGORIES {len(list(set(FOREGROUND_CATEGORIES)))} \033[0m")
-    print(f"\033[92m Dataset: {args.dataset} \033[0m")
+        # The selector only uses RGB frames when rendering optional visualizations.
+        objects, tensor = select_key_objects_for_all_videos(
+            masks, images=None, top_k=1, save_vis=False, num_frames=frames
+        )
+        with (root / f"key_objects_info_{mode}.json").open("w") as f:
+            json.dump(dict(sorted(objects.items())), f, indent=4)
+        torch.save(tensor, root / f"key_objects_masks_{mode}.pt")
+        print(f"Saved {len(objects)} {mode} key object masks in {root}")
 
-    # 根据数据集设置配置
-    if args.dataset == 'cc2017':
-        num_videos = 4320
-        num_frames = 6
-        root_dir = '/mnt/afs/250010218/HN_Projs/DATASETS/cc2017_dataset/masks'
-        data_root = '/mnt/afs/250010218/HN_Projs/DATASETS/cc2017_dataset'
-        modes = ["train", "test"] if args.mode == 'all' else [args.mode]
 
-        for mode in modes:
-            print(f"\n\033[94m Processing CC2017 {mode} set... \033[0m")
-            images = torch.load(f'{data_root}/GT_{mode}_3fps.pt', map_location='cpu')[:, 2, :, :, :]  # [4320, 3, 224, 224]
-            masks_json = json.load(open(f'{root_dir}/mask_cls_dict_{mode}_qwen_video.json'))
-            mask_dir = f'{root_dir}/mask_cls_{mode}_qwen_video/'
-            masks = load_masks_from_png(mask_dir, masks_json)
-
-            # Select key objects and store
-            key_objects, all_masks = select_key_objects_for_all_videos(
-                masks, images, top_k=1, save_vis=False,
-                num_videos=num_videos, num_frames=num_frames
-            )
-
-            # Sort key objects by video ID
-            sorted_video_key_objects = dict(sorted(key_objects.items(), key=lambda x: x[0]))
-
-            # Print key object information
-            print("Key objects:", sorted_video_key_objects)
-
-            # Save key object information to file
-            with open(f"{root_dir}/key_objects_info_{mode}.json", "w") as f:
-                json.dump(sorted_video_key_objects, f, indent=4)
-
-            # Save all videos' masks to file
-            torch.save(all_masks, f"{root_dir}/key_objects_masks_{mode}.pt")
-            print(f"\033[92m Saved: {root_dir}/key_objects_info_{mode}.json \033[0m")
-            print(f"\033[92m Saved: {root_dir}/key_objects_masks_{mode}.pt (shape: {all_masks.shape}) \033[0m")
-
-    elif args.dataset == 'hcp':
-        num_videos = 3040
-        num_frames = 8
-        root_dir = '/mnt/afs/share/HN_Projs/DATASETS/HCP_preprocessed/masks'
-        modes = ["train", "test"] if args.mode == 'all' else [args.mode]
-
-        for mode in modes:
-            print(f"\n\033[94m Processing HCP {mode} set... \033[0m")
-
-            # 加载对应 mode 的 mask 数据
-            masks_json = json.load(open(f'{root_dir}/mask_cls_dict_hcp_{mode}.json'))
-            mask_dir = f'{root_dir}/mask_cls_hcp_{mode}/'
-            masks = load_masks_from_png(mask_dir, masks_json)
-
-            # 获取该 mode 的视频数量
-            video_ids = sorted(set(vid for vid in masks.keys()))
-            num_videos_mode = len(video_ids)
-            print(f"  加载了 {num_videos_mode} 个视频的 mask 数据")
-
-            # 创建 dummy images tensor
-            images = torch.zeros(num_videos_mode, 3, 224, 224)
-
-            # Select key objects and store
-            key_objects, all_masks = select_key_objects_for_all_videos(
-                masks, images, top_k=1, save_vis=False,
-                num_videos=num_videos_mode, num_frames=num_frames
-            )
-
-            # Sort key objects by video ID
-            sorted_video_key_objects = dict(sorted(key_objects.items(), key=lambda x: x[0]))
-
-            # Print key object information (前 10 个)
-            print(f"Key objects (前 10 个): {dict(list(sorted_video_key_objects.items())[:10])}")
-
-            # Save key object information to file
-            output_json = f"{root_dir}/key_objects_info_{mode}.json"
-            with open(output_json, "w") as f:
-                json.dump(sorted_video_key_objects, f, indent=4)
-
-            # Save all videos' masks to file
-            output_pt = f"{root_dir}/key_objects_masks_{mode}.pt"
-            torch.save(all_masks, output_pt)
-
-            print(f"\033[92m Saved: {output_json} \033[0m")
-            print(f"\033[92m Saved: {output_pt} (shape: {all_masks.shape}) \033[0m")
+if __name__ == "__main__":
+    main()

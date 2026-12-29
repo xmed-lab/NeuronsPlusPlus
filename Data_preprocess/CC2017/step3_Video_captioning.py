@@ -1,89 +1,69 @@
-#该代码需要在BLIP2环境中运行,
-import torch
-import os
+"""Generate the CC2017 frame captions with BLIP-2 and CLIP."""
+
+import argparse
 import random
-from tqdm import tqdm
-import h5py
-import numpy as np
-dtype = h5py.special_dtype(vlen=str)
-from PIL import Image
-import clip
-from lavis.models import load_model_and_preprocess
-device = torch.device('cuda:5')
-clip_model, clip_preprocess = clip.load("ViT-B/32", device=device)
-model,vis_processors,_=load_model_and_preprocess(name="blip2_t5",model_type="pretrain_flant5xxl", is_eval=True, device=device)
+import sys
+from pathlib import Path
 
-#保存训练集video标签-----------------------------------------------------------------------------------------------------------------------------
-Train_video_path_root = '/nfs/diskstation/DataStation/public_dataset/CC2017_for_video_reconstruction/stimuli_frames/Train/'
-Train_Captions = []
-for i in tqdm(range(18)):
-    for j in tqdm(range(240)):
-        frames_root = Train_video_path_root + 'seg{}_{}/'.format(i + 1, j + 1)
-        frame1 = Image.open(frames_root + '0000000.jpg').convert("RGB") ;frame1 = vis_processors["eval"](frame1).unsqueeze(0).to(device)
-        frame2 = Image.open(frames_root + '0000056.jpg').convert("RGB") ;frame2 = vis_processors["eval"](frame2).unsqueeze(0).to(device)
-        frame_mid = Image.open(frames_root + '0000024.jpg').convert("RGB") ;clip_image = clip_preprocess(frame_mid).unsqueeze(0).to(device)
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from npp_paths import dataset_dir
 
-        caption1 = model.generate({"image": frame1, "prompt": "Question: What does this image describe? Answer:"})
-        caption2 = model.generate({"image": frame2, "prompt": "Question: What does this image describe? Answer:"})
 
-        text1 = clip.tokenize(caption1).to(device)
-        text2 = clip.tokenize(caption2).to(device)
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-root", type=Path, default=dataset_dir("cc2017"))
+    parser.add_argument("--device", default="cuda", help="Visible Torch device.")
+    parser.add_argument("--seed", type=int, help="Seed for random caption selection.")
+    args = parser.parse_args()
+    frames = args.data_root / "stimuli_frames"
+    if not frames.is_dir():
+        parser.error(f"Missing CC2017 frames: {frames}")
 
-        with torch.no_grad():
-            image_features3 = clip_model.encode_image(clip_image)
-            text_features1 = clip_model.encode_text(text1)
-            text_features2 = clip_model.encode_text(text2)
-            cos_sim1 = torch.cosine_similarity(image_features3, text_features1).cpu().detach().numpy()
-            cos_sim2 = torch.cosine_similarity(image_features3, text_features2).cpu().detach().numpy()
-            # 0.2477  0.2686  0.3074  0.2827  0.1835
-            # 0.2864  0.1838  0.3188  0.2742  0.2698
-        if abs(cos_sim1-cos_sim2)<=0.05:
-            number = random.random()
-            if number>=0.5:
-                caption = caption1[0]
-            else:
-                caption = caption2[0]
-        else:
-            caption = caption1[0] + ', and then ' +caption2[0]
-        Train_Captions.append(caption)
-Train_Captions = np.array(Train_Captions , dtype=dtype)
-f_Train = h5py.File('/nfs/diskstation/DataStation/public_dataset/CC2017_for_video_reconstruction/stimuli_frames/Train/Train_captions_new.h5', 'w')
-f_Train['Train_captions'] = Train_Captions
-f_Train.close()
+    import clip
+    import h5py
+    import torch
+    from lavis.models import load_model_and_preprocess
+    from PIL import Image
+    from tqdm import tqdm
 
-#保存测试集video标签-----------------------------------------------------------------------------------------------------------------------------
-Test_video_path_root = '/nfs/diskstation/DataStation/public_dataset/CC2017_for_video_reconstruction/stimuli_frames/Test/'
-Test_Captions = []
-for i in tqdm(range(5)):
-    for j in tqdm(range(240)):
-        frames_root = Test_video_path_root + 'test{}_{}/'.format(i + 1, j + 1)
-        frame1 = Image.open(frames_root + '0000000.jpg').convert("RGB") ;frame1 = vis_processors["eval"](frame1).unsqueeze(0).to(device)
-        frame2 = Image.open(frames_root + '0000056.jpg').convert("RGB") ;frame2 = vis_processors["eval"](frame2).unsqueeze(0).to(device)
-        frame_mid = Image.open(frames_root + '0000024.jpg').convert("RGB") ;clip_image = clip_preprocess(frame_mid).unsqueeze(0).to(device)
+    rng = random.Random(args.seed)
+    device = torch.device(args.device)
+    clip_model, clip_preprocess = clip.load("ViT-B/32", device=device)
+    model, vis_processors, _ = load_model_and_preprocess(
+        name="blip2_t5", model_type="pretrain_flant5xxl", is_eval=True, device=device
+    )
 
-        caption1 = model.generate({"image": frame1, "prompt": "Question: What does this image describe? Answer:"})
-        caption2 = model.generate({"image": frame2, "prompt": "Question: What does this image describe? Answer:"})
+    def load_frame(path, transform):
+        with Image.open(path) as img:
+            return transform(img.convert("RGB")).unsqueeze(0).to(device)
 
-        text1 = clip.tokenize(caption1).to(device)
-        text2 = clip.tokenize(caption2).to(device)
+    @torch.no_grad()
+    def caption_clip(directory):
+        prompt = "Question: What does this image describe? Answer:"
+        first = load_frame(directory / "0000000.jpg", vis_processors["eval"])
+        last = load_frame(directory / "0000056.jpg", vis_processors["eval"])
+        middle = load_frame(directory / "0000024.jpg", clip_preprocess)
+        caption1 = model.generate({"image": first, "prompt": prompt})
+        caption2 = model.generate({"image": last, "prompt": prompt})
+        image = clip_model.encode_image(middle)
+        text1 = clip_model.encode_text(clip.tokenize(caption1).to(device))
+        text2 = clip_model.encode_text(clip.tokenize(caption2).to(device))
+        diff = torch.cosine_similarity(image, text1) - torch.cosine_similarity(image, text2)
+        if abs(diff.item()) <= 0.05:
+            return caption1[0] if rng.random() >= 0.5 else caption2[0]
+        return caption1[0] + ", and then " + caption2[0]
 
-        with torch.no_grad():
-            image_features3 = clip_model.encode_image(clip_image)
-            text_features1 = clip_model.encode_text(text1)
-            text_features2 = clip_model.encode_text(text2)
-            cos_sim1 = torch.cosine_similarity(image_features3, text_features1).cpu().detach().numpy()
-            cos_sim2 = torch.cosine_similarity(image_features3, text_features2).cpu().detach().numpy()
-        if abs(cos_sim1 - cos_sim2) <= 0.05:
-            number = random.random()
-            if number >= 0.5:
-                caption = caption1[0]
-            else:
-                caption = caption2[0]
-        else:
-            caption = caption1[0] + ', and then ' + caption2[0]
-        Test_Captions.append(caption)
-Test_Captions = np.array(Test_Captions, dtype=dtype)
-f_Test = h5py.File('/nfs/diskstation/DataStation/public_dataset/CC2017_for_video_reconstruction/stimuli_frames/Test/Test_captions_new.h5','w')
-f_Test['Test_captions'] = Test_Captions
-f_Test.close()
+    for split, prefix, count in (("Train", "seg", 18), ("Test", "test", 5)):
+        directory = frames / split
+        captions = [
+            caption_clip(directory / f"{prefix}{movie}_{j}")
+            for movie in tqdm(range(1, count + 1), desc=split)
+            for j in range(1, 241)
+        ]
+        with h5py.File(directory / f"{split}_captions_new.h5", "w") as f:
+            f.create_dataset(f"{split}_captions", data=captions, dtype=h5py.string_dtype())
 
+
+if __name__ == "__main__":
+    main()

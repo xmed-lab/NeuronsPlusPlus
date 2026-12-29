@@ -1,43 +1,41 @@
-from PIL import Image
-import os
-from tqdm import tqdm
+"""Center-crop HCP frames to 420 pixels and resize to 512 pixels."""
+
+import argparse
+import sys
+from pathlib import Path
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from npp_paths import dataset_dir
 
 
 def process_image(image_path, output_path):
-    # 打开图片
-    img = Image.open(image_path)
+    from PIL import Image
 
-    # 原始图片尺寸
-    original_size = img.size
-
-    # 计算裁剪尺寸
-    left = (original_size[0] - 420) // 2
-    top = (original_size[1] - 420) // 2
-    right = (original_size[0] + 420) // 2
-    bottom = (original_size[1] + 420) // 2
-    center_crop_area = (left, top, right, bottom)
-
-    # 中心裁剪
-    img_cropped = img.crop(center_crop_area)
-
-    # 调整大小到512x512
-    img_resized = img_cropped.resize((512, 512))
-
-    # 保存处理后的图片
-    img_resized.save(output_path)
-
-old_folder_root = '/mnt/afs/share/HN_Projs/DATASETS/HCP_preprocessed/video_frames/'
-new_folder_root = '/mnt/afs/share/HN_Projs/DATASETS/HCP_preprocessed/video_frames_new/'
-
-for i in tqdm(range(1,3041)):
-    old_folder_path = old_folder_root + 'video{}_frames/'.format(i)
-    new_folder_path = new_folder_root + 'video{}_frames/'.format(i)
-    if not os.path.exists(new_folder_path):
-        os.makedirs(new_folder_path)
-    for img_name in ['0000000.jpg','0000003.jpg','0000006.jpg','0000009.jpg','0000012.jpg','0000015.jpg','0000018.jpg','0000021.jpg']:
-        old_img_path = old_folder_path + img_name
-        new_img_path = new_folder_path + img_name
-        process_image(old_img_path, new_img_path)
+    with Image.open(image_path) as img:
+        left = (img.width - 420) // 2
+        top = (img.height - 420) // 2
+        cropped = img.crop((left, top, left + 420, top + 420))
+        cropped.resize((512, 512)).save(output_path)
 
 
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-root", type=Path, default=dataset_dir("hcp"))
+    args = parser.parse_args()
 
+    from tqdm import tqdm
+
+    for index in tqdm(range(1, 3041)):
+        source = args.data_root / "video_frames" / f"video{index}_frames"
+        if not source.is_dir():
+            parser.error(f"Missing frame directory: {source}")
+        target = args.data_root / "video_frames_new" / source.name
+        target.mkdir(parents=True, exist_ok=True)
+        for frame in range(0, 24, 3):
+            name = f"{frame:07d}.jpg"
+            process_image(source / name, target / name)
+
+
+if __name__ == "__main__":
+    main()

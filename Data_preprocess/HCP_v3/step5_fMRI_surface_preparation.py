@@ -1,26 +1,17 @@
-import os
+"""Prepare HCP surface fMRI using a private mapping from project to local IDs."""
+
+import argparse
 import itertools
-import numpy as np
-import nibabel as nib
-import torch
-from tqdm import tqdm
-from scipy import stats
-from statsmodels.stats.multitest import multipletests
-from sklearn.preprocessing import StandardScaler
+import json
+import os
+import sys
+from pathlib import Path
 
-# ─────────────────────────── 配置 ───────────────────────────
-subject_ids  = ['100610', '102816', '104416']          # HCP 被试 ID 列表，按需扩充
-hcp_root     = '/mnt/afs/share/HN_Projs/DATASETS/HCP'
-# 每部电影对应的 phase encoding 方向
-movie_dirs   = {1: 'AP', 2: 'PA', 3: 'PA', 4: 'AP'}
-# CIFTI 文件名模板（MSMAll 清洗版本）
-fmri_root    = (hcp_root +
-                '/{subj}/MNINonLinear/Results/'
-                'tfMRI_MOVIE{movie}_7T_{dir}/'
-                'tfMRI_MOVIE{movie}_7T_{dir}_Atlas_MSMAll_hp2000_clean_rclean_tclean.dtseries.nii')
-clip_times_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'clip_times_24.npy')
-output_root  = '/mnt/afs/share/HN_Projs/DATASETS/HCP_preprocessed/'
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from npp_paths import data_root, dataset_dir
 
+movie_dirs = {1: 'AP', 2: 'PA', 3: 'PA', 4: 'AP'}
 movie_ids    = [1, 2, 3, 4]
 n_vertices   = 59412               # fsLR 32k 皮层顶点数
 polyorder    = 4                   # 多项式去趋势阶数
@@ -30,8 +21,25 @@ segment_size = 150                 # 每个子段的 clip 数（用于 t-test �
 top_n        = 12000               # fallback：若显著 voxel 过少则取 top-N；None 表示纯 Bonferroni
 
 # ─────────────────────────── 工具函数 ───────────────────────────
+def load_subject_map(path):
+    """Validate private folder names without including them in error messages."""
+    try:
+        mapping = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise ValueError("Provide a readable private JSON file with --subject-map.") from None
+    if not isinstance(mapping, dict) or not mapping or not set(mapping) <= {"1", "2", "3"}:
+        raise ValueError("Use project subject keys 1, 2 and/or 3 in the subject map.")
+    if any(not isinstance(v, str) or not v.replace("_", "").replace("-", "").isalnum() for v in mapping.values()):
+        raise ValueError("Supply a local folder ID (letters, digits, underscores or hyphens) for each project subject.")
+    if len(set(mapping.values())) != len(mapping):
+        raise ValueError("Subject folder IDs must be distinct.")
+    return mapping
+
+
 def amri_sig_detrend(its, polyorder):
     """多项式去趋势（复用 CC2017 step4 逻辑）"""
+    import numpy as np
+
     nt = len(its)
     t = np.linspace(0, 1, nt)
     trend_line = np.polyval(np.polyfit(t, its, polyorder), t)
@@ -39,6 +47,8 @@ def amri_sig_detrend(its, polyorder):
 
 def zscore_normalize(matrix):
     """逐 voxel z-score 标准化（沿时间轴）"""
+    import numpy as np
+
     mean = np.mean(matrix, axis=0)
     std  = np.std(matrix, axis=0)
     std[std == 0] = 1.0
@@ -49,6 +59,8 @@ def get_tr_indices(clips_dict, movie_id, hrf_delay):
     根据 clip_times_24 计算有效 TR 索引（加 HRF 延迟）。
     clip_times 以 24fps 帧号存储，HCP 7T TR≈1s，故除以 24 转为秒/TR。
     """
+    import numpy as np
+
     solid_clips = clips_dict[str(movie_id)]
     tr_indices = []
     for c in range(len(solid_clips)):
@@ -62,6 +74,8 @@ def vectorized_pearson(X, Y):
     向量化 Pearson 相关，同时计算所有 voxel。
     X, Y: [T, V]，返回 [V]
     """
+    import numpy as np
+
     X_c = X - X.mean(axis=0)
     Y_c = Y - Y.mean(axis=0)
     num = (X_c * Y_c).sum(axis=0)
@@ -70,16 +84,27 @@ def vectorized_pearson(X, Y):
     return num / den
 
 # ─────────────────────────── Phase 1: 加载与预处理 ───────────────────────────
-def preprocess_movie(subj, movie_id, clips_dict, prep_dir):
+def preprocess_movie(subj, movie_id, clips_dict, prep_dir, raw_root=None):
     """
     加载单部电影的 CIFTI，在完整 run 上做 detrend + z-score，
     再按 clip boundary 提取有效 TR。
     返回 [num_clips, n_vertices] 的 numpy 数组，以及奇偶分半的两个子数组。
     """
-    direction = movie_dirs[movie_id]
-    fmri_path = fmri_root.format(subj=subj, movie=movie_id, dir=direction)
-    print(f'  加载 {fmri_path}')
-    raw = nib.load(fmri_path).get_fdata()[:, :n_vertices].astype(np.float32)  # [T, V]
+    import nibabel as nib
+    import numpy as np
+    from tqdm import tqdm
+
+    raw_root = data_root() / "HCP" if raw_root is None else raw_root
+    run = f"tfMRI_MOVIE{movie_id}_7T_{movie_dirs[movie_id]}"
+    path = (raw_root / subj / "MNINonLinear" / "Results" / run
+            / f"{run}_Atlas_MSMAll_hp2000_clean_rclean_tclean.dtseries.nii")
+    # Nibabel errors can include the source filename and local identifier.
+    try:
+        raw = nib.load(path).get_fdata()[:, :n_vertices].astype(np.float32)
+    except (OSError, ValueError, nib.filebasedimages.ImageFileError):
+        raise RuntimeError(
+            f"Cannot read movie {movie_id} CIFTI. Check --raw-root and --subject-map."
+        ) from None
     T = raw.shape[0]
 
     # 在完整连续 run 上做 detrend（clip 提取后 TR 不连续，不能再 detrend）
@@ -107,7 +132,7 @@ def preprocess_movie(subj, movie_id, clips_dict, prep_dir):
 
     save_path = os.path.join(prep_dir, f'movie{movie_id}.npy')
     np.save(save_path, extracted)
-    print(f'  已保存 {save_path}，shape={extracted.shape}')
+    print(f'  Saved movie {movie_id}, shape={extracted.shape}')
     return extracted, even_clips, odd_clips
 
 # ─────────────────────────── Phase 3: 统计筛选 ───────────────────────────
@@ -117,6 +142,11 @@ def compute_activated_mask(all_even, all_odd, subj_out_dir):
     Fisher z → one-sample t-test → Bonferroni mask。
     all_even, all_odd: [total_half_clips, V]
     """
+    import numpy as np
+    from scipy import stats
+    from statsmodels.stats.multitest import multipletests
+    from tqdm import tqdm
+
     n_clips_total = all_even.shape[0]
     z_scores_list = []
 
@@ -161,16 +191,36 @@ def compute_activated_mask(all_even, all_odd, subj_out_dir):
 
     mask_path = os.path.join(subj_out_dir, 'activated_mask.npy')
     np.save(mask_path, mask)
-    print(f'  mask 已保存 → {mask_path}，激活 voxel 数: {mask.sum()}')
+    print(f'  Saved mask with {mask.sum()} active voxels.')
     return mask
 
 # ─────────────────────────── 主流程 ───────────────────────────
 def main():
-    clips_dict = np.load(clip_times_path, allow_pickle=True).item()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-root", type=Path, default=dataset_dir("hcp"))
+    parser.add_argument("--raw-root", type=Path, default=data_root() / "HCP")
+    parser.add_argument("--clip-times", type=Path, default=Path(__file__).with_name("clip_times_24.npy"),
+                        help="Trusted HCP frame ranges (NumPy object file).")
+    parser.add_argument("--subject-map", type=Path, default=os.getenv("NPP_HCP_SUBJECT_MAP"),
+                        help="Private JSON mapping project IDs to local folders. "
+                             "Default: hcp_subjects.local.json under --data-root.")
+    args = parser.parse_args()
+    try:
+        mapping = load_subject_map(args.subject_map or args.data_root / "hcp_subjects.local.json")
+    except ValueError as exc:
+        parser.error(str(exc))
+    if not args.raw_root.is_dir():
+        parser.error("Missing HCP raw dataset directory. Check --raw-root.")
 
-    for subj in subject_ids:
-        print(f'\n========== 被试 {subj} ==========')
-        subj_out_dir = os.path.join(output_root, subj)
+    import numpy as np
+    import torch
+    from sklearn.preprocessing import StandardScaler
+
+    clips_dict = np.load(args.clip_times, allow_pickle=True).item()
+    for key, local_id in sorted(mapping.items()):
+        subj = f"subj0{key}"
+        print(f"Processing {subj}")
+        subj_out_dir = args.data_root / subj
         prep_dir = os.path.join(subj_out_dir, 'preprocessed')
         os.makedirs(prep_dir, exist_ok=True)
 
@@ -180,7 +230,9 @@ def main():
         all_odd    = []
         for mid in movie_ids:
             print(f'\n--- Movie {mid} ---')
-            extracted, even_clips, odd_clips = preprocess_movie(subj, mid, clips_dict, prep_dir)
+            extracted, even_clips, odd_clips = preprocess_movie(
+                local_id, mid, clips_dict, prep_dir, args.raw_root
+            )
             all_movies.append(extracted)
             all_even.append(even_clips)
             all_odd.append(odd_clips)
@@ -203,7 +255,7 @@ def main():
         # 保存原始顺序 [3040, num_activated]
         out_path = os.path.join(subj_out_dir, f'{subj}_train_fmri.pt')
         torch.save(torch.tensor(data_scaled), out_path)
-        print(f'  已保存 {out_path}，shape={data_scaled.shape}')
+        print(f'  Saved {subj} fMRI, shape={data_scaled.shape}')
 
 if __name__ == '__main__':
     main()

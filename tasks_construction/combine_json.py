@@ -1,30 +1,32 @@
-import os
 import json
-from tqdm import tqdm
+import sys
+from pathlib import Path
 
-# mask json 文件所在目录
-mask_json_dir = "/suanfs/usrhome/hnwang/Datasets/NSD/masks/COCO_73k_blip2_caption_mask"
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-# 保存合并后的总 json 文件
-output_json_path = "/suanfs/usrhome/hnwang/Datasets/NSD/masks/all_masks_combined.json"
+from tasks_construction import _common as tasks
 
-combined_data = {}
 
-# 遍历目录下所有 json 文件
-for json_file in tqdm(os.listdir(mask_json_dir)):
-    if not json_file.endswith(".json"):
-        continue
+def main():
+    cli = tasks.parser("Merge per-image NSD mask metadata.", "nsd")
+    cli.add_argument("--mask-dir", type=Path, help="Folder containing the input JSON files.")
+    args = cli.parse_args()
+    mask_root = args.data_dir / "masks"
+    source = args.mask_dir or mask_root / "COCO_73k_blip2_caption_mask"
+    target = mask_root / "all_masks_combined.json"
+    combined = {}
+    for path in sorted(source.glob("*.json")):
+        if path.resolve() != target.resolve():
+            with path.open() as f:
+                combined[path.stem] = json.load(f)
+    if not combined:
+        cli.error(f"No input JSON files in {source}")
+    mask_root.mkdir(parents=True, exist_ok=True)
+    with target.open("w") as f:
+        json.dump(combined, f, indent=4)
+    print(f"Saved {len(combined)} masks to {target}")
 
-    json_path = os.path.join(mask_json_dir, json_file)
-    with open(json_path, "r") as f:
-        data = json.load(f)
 
-    # 获取 mask_id，例如 mask_16810.json -> mask_16810
-    mask_id = os.path.splitext(json_file)[0]
-    combined_data[mask_id] = data
-
-# 保存合并后的总 json
-with open(output_json_path, "w") as f:
-    json.dump(combined_data, f, indent=4)
-
-print(f"Saved combined JSON to {output_json_path}, total masks: {len(combined_data)}")
+if __name__ == "__main__":
+    main()

@@ -1,18 +1,15 @@
 import json
-import numpy as np
-from collections import Counter
-from tqdm import tqdm
+import sys
+from pathlib import Path
 
-"""
-从 GroundedSAM 的 mask JSON 中提取类别标签
-生成 HCP 的 category_id JSON 文件
-"""
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-# 配置
-DATA_ROOT = '/mnt/afs/share/HN_Projs/DATASETS/HCP_preprocessed'
-MASK_ROOT = f'{DATA_ROOT}/masks'
+from tasks_construction import _common as tasks
 
-# 预定义的类别列表（从 find_key_obj.py 的 all_list）
+
+# Preserve the released 576 category IDs. The HCP prediction head has an
+# additional empty entry at index 576 that is not an annotation category.
 ALL_CATEGORIES = ['trunk', 'hoodie', 'railroad track', 'beach', 'bone', 'tag', 'water', 'baseball player', 'toy',
                   'thong', 'angelfish', 'helm', 'trailer', 'owl', 'man', 'clothing', 'rack', 'bag', 'pearl', 'tank',
                   'blazer', 'ground', 'tugboat', 'tie', 'fire ball', 'skier', 'excavator', 'bike', 'cage', 'pad',
@@ -69,80 +66,36 @@ ALL_CATEGORIES = ['trunk', 'hoodie', 'railroad track', 'beach', 'bone', 'tag', '
                   'canada', 'biker', 'hoop', 'espresso machine', 'cat', 'money', 'foot', 'snowboard', 'ant', 'pond', 'uniform',
                   'lynx', 'satellite', 'robe', 'ad', 'sunglasses', 'pizza', 'cobblestone']
 
-# 创建类别到 ID 的映射
 category_to_id = {cat: idx for idx, cat in enumerate(ALL_CATEGORIES)}
 num_classes = len(ALL_CATEGORIES)
 
-print("="*60)
-print("HCP: 从 mask JSON 生成类别标签")
-print("="*60)
-print(f"类别总数: {num_classes}")
-
 
 def extract_categories_from_masks(mask_json_path, mode):
-    """
-    从 mask JSON 中提取每个视频的类别列表
-    返回: {video_id: [category_ids]}
-    """
-    print(f"\n处理 {mode} set...")
-
+    """Collect zero-based class IDs per original clip index (mask_<id>_f<frame>)."""
     with open(mask_json_path) as f:
-        masks_json = json.load(f)
-
-    # 统计每个视频的类别
-    video_categories = {}
-
-    for mask_key, label_dict in tqdm(masks_json.items(), desc=f"  提取 {mode} 类别"):
-        # 解析 mask_key: "mask_123_f2" -> video_id=123, frame_id=2
-        parts = mask_key.split('_')
-        video_id = int(parts[1])
-
-        if video_id not in video_categories:
-            video_categories[video_id] = set()
-
-        # 收集该帧的所有类别
-        for label_idx, category_name in label_dict.items():
-            if category_name in category_to_id:
-                video_categories[video_id].add(category_to_id[category_name])
-
-    # 转换为列表并排序
-    result = {}
-    for video_id in sorted(video_categories.keys()):
-        result[str(video_id)] = sorted(list(video_categories[video_id]))
-
-    print(f"  处理了 {len(result)} 个视频")
-
-    # 统计
-    num_categories_per_video = [len(cats) for cats in result.values()]
-    print(f"  每视频平均类别数: {np.mean(num_categories_per_video):.1f}")
-    print(f"  类别数范围: {min(num_categories_per_video)} - {max(num_categories_per_video)}")
-
-    # 统计最常见的类别
-    all_cats = []
-    for cats in result.values():
-        all_cats.extend(cats)
-    cat_counter = Counter(all_cats)
-    print(f"  最常见的 10 个类别:")
-    for cat_id, count in cat_counter.most_common(10):
-        print(f"    {ALL_CATEGORIES[cat_id]}: {count} 次")
-
-    return result
+        masks = json.load(f)
+    categories = {}
+    for mask_key, labels in masks.items():
+        clip = int(mask_key.split("_")[1])
+        categories.setdefault(clip, set()).update(
+            category_to_id[name] for name in labels.values() if name in category_to_id
+        )
+    print(f"{mode}: found {len(categories)} HCP clips")
+    return {str(clip): sorted(categories[clip]) for clip in sorted(categories)}
 
 
-# 处理 train 和 test
-for mode in ['train', 'test']:
-    mask_json_path = f'{MASK_ROOT}/mask_cls_dict_hcp_{mode}.json'
+def main():
+    args = tasks.parser("Build HCP multi-label targets from mask JSON files.", "hcp", splits=True).parse_args()
+    root = args.data_dir
+    for mode in tasks.modes(args.mode):
+        source = tasks.require_file(root / "masks" / f"mask_cls_dict_hcp_{mode}.json")
+        categories = extract_categories_from_masks(source, mode)
+        target = root / "blip2_annotation" / f"blip2_{mode}_caption_tag_category_id.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("w") as f:
+            json.dump(categories, f, indent=2)
+        print(f"Saved {target}")
 
-    # 提取类别
-    category_dict = extract_categories_from_masks(mask_json_path, mode)
 
-    # 保存
-    output_path = f'{DATA_ROOT}/blip2_annotation/blip2_{mode}_caption_tag_category_id.json'
-    with open(output_path, 'w') as f:
-        json.dump(category_dict, f, indent=2)
-
-    print(f"  ✓ 已保存: {output_path}")
-
-print("\n" + "="*60)
-print("完成！")
-print("="*60)
+if __name__ == "__main__":
+    main()

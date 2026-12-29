@@ -1,18 +1,11 @@
-from huggingface_hub import snapshot_download
+import sys
+from pathlib import Path
 
-snapshot_download(
-    repo_id="gongzx/cc2017_dataset",
-    repo_type="dataset",
-    local_dir="./cc2017_dataset",
-    local_dir_use_symlinks=False
-)
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-# snapshot_download(
-#     repo_id="McGregorW/NEURONS",
-#     repo_type="model",
-#     local_dir="./cc2017_dataset",
-#     local_dir_use_symlinks=False,
-#     ignore_patterns=[
-#         "*/exp_neurons/*",   # 任意层级下的 /EXP/
-#     ],
-# )
+from tasks_construction import _common as tasks
+
+
+if __name__ == "__main__":
+    tasks.download("gongzx/cc2017_dataset", "cc2017")

@@ -1,59 +1,33 @@
 import json
-import torch
-from tqdm import tqdm
-from generative_models.sgm.modules.encoders.modules import FrozenOpenCLIPEmbedder2
+import sys
+from pathlib import Path
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tasks_construction import _common as tasks
 
 
-@torch.no_grad()
 def main():
-    root_dir = "/mnt/afs/250010218/HN_Projs/DATASETS/NSD"
-    json_path = f"{root_dir}/masks/key_objects_info.json"
-    out_path  = f"{root_dir}/masks/key_objects_info_with_emb.json"
-    weights_dir = "/mnt/afs/250010218/HN_Projs/NeuronsV2/pretrained_weights"
+    args = tasks.parser("Encode NSD key object labels.", "nsd", weights=True).parse_args()
+    root = args.data_dir / "masks"
+    source = tasks.require_file(root / "key_objects_info.json")
+    with source.open() as f:
+        objects = json.load(f)
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    import torch
+    from tqdm import tqdm
 
-    # --------------------------------------------------
-    # load json
-    # --------------------------------------------------
-    with open(json_path, "r") as f:
-        keyobj_info = json.load(f)
+    encoder = tasks.load_text_encoder(args.weights_dir)
+    with torch.no_grad():
+        for key in tqdm(sorted(objects, key=int)):
+            _, embedding = encoder(objects[key]["category"])
+            objects[key]["embeddings"] = embedding[0].cpu().half().tolist()
 
-    # 收集所有 category（按 id 顺序，方便 debug）
-    ids = sorted(keyobj_info.keys(), key=lambda x: int(x))
-    texts = [keyobj_info[i]["category"] for i in ids]
-
-    print("Total key objects:", len(texts))
-    print("Example:", texts[:5])
-
-    # --------------------------------------------------
-    # CLIP text encoder
-    # --------------------------------------------------
-    clip_embedder = FrozenOpenCLIPEmbedder2(
-        arch="ViT-bigG-14",
-        version="laion2b_s39b_b160k",
-        layer="last",
-        legacy=False,
-        always_return_pooled=True,
-        cache_dir=weights_dir
-    ).to(device)
-    clip_embedder.eval()
-
-    # --------------------------------------------------
-    # encode (逐条，最稳；如果你确认支持 batch[str]，可以改成 batch)
-    # --------------------------------------------------
-    for i, text in tqdm(zip(ids, texts), total=len(texts)):
-        _, emb = clip_embedder(text)          # emb: [1, D]
-        emb = emb[0].detach().cpu().half()    # fp16 + CPU
-        keyobj_info[i]["embeddings"] = emb.tolist()
-
-    # --------------------------------------------------
-    # save
-    # --------------------------------------------------
-    with open(out_path, "w") as f:
-        json.dump(keyobj_info, f)
-
-    print(f"Saved with embeddings -> {out_path}")
+    target = root / "key_objects_info_with_emb.json"
+    with target.open("w") as f:
+        json.dump(objects, f)
+    print(f"Saved {len(objects)} object embeddings to {target}")
 
 
 if __name__ == "__main__":
