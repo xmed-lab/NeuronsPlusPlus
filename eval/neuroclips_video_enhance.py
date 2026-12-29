@@ -1,11 +1,18 @@
+import sys
+from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import npp_paths as paths
+
 import argparse
 import datetime
 import inspect
 import os
-import sys
+
 
 from omegaconf import OmegaConf
-sys.path.append('animatediff/')
+
 
 import torch
 import torchvision.transforms as transforms
@@ -26,7 +33,6 @@ from scipy.ndimage import zoom
 from einops import rearrange, repeat
 
 import csv, pdb, glob, math
-from pathlib import Path
 from PIL import Image
 import numpy as np
 import torch.nn.functional as F
@@ -101,6 +107,16 @@ def main(args):
     sample_idx = 0
 
     model_config = config[0]
+    for key in ("inference_config", "controlnet_config", "controlnet_path",
+                "adapter_lora_path", "dreambooth_path", "motion_module", "lora_model_path"):
+        if model_config.get(key):
+            value = Path(model_config[key])
+            if not value.is_absolute():
+                if value.parts[0] == "models":
+                    value = paths.resource(value.relative_to("models"), args.cache_dir, paths.REPO_ROOT / "models")
+                else:
+                    value = paths.REPO_ROOT / value
+                model_config[key] = str(value)
     model_idx = 0
     print(f"\033[92m {model_idx, model_config} \033[0m")
 
@@ -202,6 +218,8 @@ def main(args):
     print(f"\033[91m test_images: {test_images.shape} \033[0m")
 
 
+    if not len(prompts) == len(test_images) == len(n_prompts) == num_samples:
+        raise ValueError("Keyframes, captions and test videos must have matching sample counts.")
     test_dataset = CC2017_Dataset(controlnet_images, prompts, n_prompts, test_images, blurry)
 
 
@@ -320,7 +338,6 @@ def main(args):
         samples.append(sample)
 
 
-        prompt = "-".join((prompt.replace("/", "").split(" ")))
         # print(f"\033[92m sample {sample.shape} \033[0m")
 
         # 动态计算下采样逻辑，使得输出帧数与 gt_video 匹配
@@ -336,38 +353,47 @@ def main(args):
         indices = torch.linspace(0, sample_frames - 1, target_frames).long()
         sample_downsampled = sample[:, :, indices, :, :]
 
-        org_idx = get_original_index(local_rank, sample_idx, interval=num_devices)
+        org_idx = get_original_index(accelerator.process_index, sample_idx, interval=world_size)
+        if org_idx >= num_samples:  # Accelerate may pad the final distributed batch.
+            continue
+        filename = f"{org_idx}-reconstruction.gif"
 
         save_videos_grid(torch.concat([gt_video, sample_downsampled]).cpu(),
-                         f"{savedir}/{org_idx}-{prompt}.gif")
-        print(f"\033[92m save to {savedir}/{org_idx}-{prompt}.gif \033[0m")
+                         f"{savedir}/{filename}")
+        print(f"\033[92m save to {savedir}/{filename} \033[0m")
 
         sample_idx += 1
 
     # samples = torch.concat(samples)
     # save_videos_grid(samples, f"{savedir}/sample.gif", n_rows=4)
 
-    OmegaConf.save(config, f"{savedir}/config.yaml")
+    if accelerator.is_main_process:
+        # Persist run parameters without copying local filesystem paths.
+        saved = OmegaConf.load(args.config)
+        for key in ("W", "H", "L", "random_seed"):
+            if key in model_config:
+                saved[0][key] = model_config[key]
+        OmegaConf.save(saved, f"{savedir}/config.yaml")
 
 
 if __name__ == "__main__":
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--pretrained-model-path", type=str, default="runwayml/stable-diffusion-v1-5", )
-    parser.add_argument("--inference-config", type=str, default="configs/inference/inference-v1.yaml")
-    parser.add_argument("--config", type=str, default="configs/NeuroClips/control.yaml")
+    parser.add_argument("--inference-config", type=str, default=str(paths.REPO_ROOT / "configs/inference/inference-v1.yaml"))
+    parser.add_argument("--config", type=str, default=str(paths.REPO_ROOT / "configs/NeuroClips/control.yaml"))
     parser.add_argument(
         "--dataset", type=str, default="cc2017", choices=["cc2017", "hcp"],
         help="Dataset: cc2017 or hcp",
     )
     parser.add_argument(
-        "--root_dir", type=str, default='/mnt/afs/share/HN_Projs/DATASETS/cc2017_dataset',
+        "--root_dir", type=str, default=None,
     )
     parser.add_argument(
         "--exp", type=str, default='', required=True
     )
     parser.add_argument(
-        "--cache_dir", type=str, default='./pretrained_weights',
+        "--cache_dir", type=str, default=str(paths.weights_root()),
     )
     parser.add_argument("--L", type=int, default=16)
     parser.add_argument("--W", type=int, default=256)
@@ -379,9 +405,8 @@ if __name__ == "__main__":
     parser.add_argument("--without-xformers", action="store_true")
     args = parser.parse_args()
 
-    # 根据 dataset 自动设置 root_dir（如果用户未指定）
-    if args.root_dir == '/mnt/afs/share/HN_Projs/DATASETS/cc2017_dataset' and args.dataset == 'hcp':
-        args.root_dir = '/mnt/afs/share/HN_Projs/DATASETS/HCP_preprocessed'
+    if args.root_dir is None:
+        args.root_dir = str(paths.dataset_dir(args.dataset))
 
 
 

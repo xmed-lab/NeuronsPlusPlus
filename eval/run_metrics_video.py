@@ -1,6 +1,13 @@
-import os, sys
+import sys
+from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import npp_paths as paths
+
+import os
 import numpy as np
-from eval_metrics import (clip_score_only,
+from eval.eval_metrics import (clip_score_only,
                           compute_clip_pcc,
                           clip_score_frame,
                           ssim_score_only,
@@ -14,13 +21,13 @@ import argparse
 from tqdm import tqdm
 import re
 
-import sys
 
-sys.path.append('generative_models/')
+
+
 from generative_models.sgm.modules.encoders.modules import FrozenOpenCLIPImageEmbedder, FrozenOpenCLIPEmbedder2 # bigG embedder from OpenCLIP
 
 
-def collect_gif_files(data_path):
+def collect_gif_files(data_path, expected=None):
     gif_files = sorted(filename for filename in os.listdir(data_path) if filename.endswith('.gif'))
     if not gif_files:
         raise FileNotFoundError(f'No .gif files found in {data_path}')
@@ -52,7 +59,11 @@ def collect_gif_files(data_path):
             f'Clean the directory or move old GIFs first. Examples: {examples}'
         )
 
+    if expected is not None and (set(seen) != set(range(expected)) or unindexed):
+        raise RuntimeError(f"Expected one indexed GIF per sample (0 to {expected - 1}).")
     if indexed:
+        if set(seen) != set(range(len(seen))):
+            raise RuntimeError("Non-contiguous GIF indices. Check for missing samples.")
         if unindexed:
             print(f'Skipping {len(unindexed)} unindexed gif file(s): {unindexed[:5]}')
         return [filename for _, filename in sorted(indexed)]
@@ -60,9 +71,7 @@ def collect_gif_files(data_path):
     return gif_files
 
 
-def main(
-        data_path,
-):
+def main(data_path, expected=None):
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
@@ -75,7 +84,7 @@ def main(
     #     gt_list.append(gt)
     #     pred_list.append(pred)
 
-    for filename in collect_gif_files(data_path):
+    for filename in collect_gif_files(data_path, expected):
         gif = iio.imread(os.path.join(data_path, filename), index=None)
         gt, pred = np.split(gif, 2, axis=2)
         gt_list.append(gt)
@@ -125,8 +134,8 @@ def main(
     print(f'\033[92m \t\t50-way: {np.mean(acc_list_50way_v)} ± {np.mean(std_list_50way_v)} \033[0m')
 
     print(f"\033[92m \t-------- ST-level -------- \033[0m")
-    print(f'\033[92m \t\t CLIP-pcc: {clip_pcc_mean} ± {clip_pcc_std} \033[0m')
-    print(f'\033[92m \t\t CLIP-pcc new: {clip_pcc_mean_new} ± {clip_pcc_std_new} \033[0m')
+    print(f'\033[92m \t\t CLIP cosine (adjacent frames): {clip_pcc_mean} ± {clip_pcc_std} \033[0m')
+    print(f'\033[92m \t\t CLIP cosine (all distinct frame pairs): {clip_pcc_mean_new} ± {clip_pcc_std_new} \033[0m')
 
 
 
@@ -190,14 +199,14 @@ def main(
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument("--pretrained-model-path", type=str, default="/codes/NeuroClips/Animatediff/StableDiffusion", )
-    parser.add_argument("--inference-config", type=str, default="configs/inference/inference-v1.yaml")
+    parser.add_argument("--pretrained-model-path", type=str, default="runwayml/stable-diffusion-v1-5", )
+    parser.add_argument("--inference-config", type=str, default=str(paths.REPO_ROOT / "configs/inference/inference-v1.yaml"))
     parser.add_argument(
         "--dataset", type=str, default="cc2017", choices=["cc2017", "hcp"],
         help="Dataset: cc2017 or hcp (not used in this script, but kept for consistency)",
     )
     parser.add_argument(
-        "--root_dir", type=str, default='EXP',
+        "--root_dir", type=str, default=str(paths.output_root()),
     )
     parser.add_argument(
         "--exp", type=str, default='', required=True
@@ -209,7 +218,14 @@ if __name__ == '__main__':
         "--subj", type=int, default=1,
         help="Validate on which subject?",
     )
+    parser.add_argument("--seed", type=int, default=42, help="NumPy candidate sampling seed")
+    parser.add_argument("--reference", type=Path, help="GT frame tensor for verifying the full set of GIF IDs")
     args = parser.parse_args()
+    np.random.seed(args.seed)
+    print(f"Sampling seed: {args.seed}")
+    expected = None
+    if args.reference:
+        expected = len(torch.load(args.reference, map_location="meta", weights_only=True))
 
 
 
@@ -219,4 +235,4 @@ if __name__ == '__main__':
 
     print(f"\033[92m Evaluating results from: {data_path} \033[0m")
 
-    main(data_path=data_path)
+    main(data_path=data_path, expected=expected)

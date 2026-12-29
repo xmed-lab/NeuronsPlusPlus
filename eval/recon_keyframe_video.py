@@ -1,5 +1,15 @@
-import os
 import sys
+from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import npp_paths as paths
+
+# SGM config targets use the top-level sgm package.
+sys.path.insert(0, str(paths.REPO_ROOT / "generative_models"))
+
+import os
+
 import argparse
 import numpy as np
 import matplotlib.pyplot as plt
@@ -14,11 +24,13 @@ import imageio
 import cv2
 from diffusers import AutoencoderKL
 from transformers import GPT2Tokenizer
-from clip.simple_tokenizer import SimpleTokenizer as _Tokenizer
-_Tokenizer = _Tokenizer()
+from clip.simple_tokenizer import SimpleTokenizer
+from functools import lru_cache
+
+
 
 # SDXL unCLIP requires code from https://github.com/Stability-AI/generative-models/tree/main
-sys.path.append('generative_models/')
+
 from generative_models.sgm.models.diffusion import DiffusionEngine
 from omegaconf import OmegaConf
 from animatediff.data.dataset import CC2017_Dataset, NSD_Dataset
@@ -40,30 +52,32 @@ import warnings
 warnings.filterwarnings('ignore')
 
 
+@lru_cache(maxsize=1)
+def _clip_tokenizer():
+    return SimpleTokenizer()
+
+
 def parse_arg():
     parser = argparse.ArgumentParser(description="Model Training Configuration")
     parser.add_argument(
         "--model_name", type=str, default="testing",
-        help="will load ckpt for model found in ../train_logs/model_name",
     )
     parser.add_argument(
         "--dataset", type=str, default="cc2017", choices=["cc2017", "hcp"],
         help="Dataset: cc2017 or hcp",
     )
     parser.add_argument(
-        "--data_dir", type=str, default='/mnt/afs/share/HN_Projs/DATASETS/cc2017_dataset',
+        "--data_dir", type=str, default=None,
     )
     parser.add_argument(
-        "--root_dir", type=str, default='EXP',
+        "--root_dir", type=str, default=str(paths.output_root()),
+    )
+    paths.add_switch(parser, "save_images", default=True)
+    parser.add_argument(
+        "--weights_dir", type=str, default=str(paths.weights_root()),
     )
     parser.add_argument(
-        "--save_images", type=bool, default=True,
-    )
-    parser.add_argument(
-        "--weights_dir", type=str, default='./pretrained_weights',
-    )
-    parser.add_argument(
-        "--exp", type=str, default='./saved_weights',
+        "--exp", type=str, default="video",
     )
     parser.add_argument(
         "--subj", type=int, default=1,
@@ -79,7 +93,7 @@ def parse_arg():
         "--n_blocks", type=int, default=4,
     )
     parser.add_argument(
-        "--n_frames", type=int, default=6,
+        "--n_frames", type=int, default=None,
     )
     parser.add_argument(
         "--hidden_dim", type=int, default=1024,
@@ -88,13 +102,15 @@ def parse_arg():
         "--seed", type=int, default=42,
     )
 
+    parser.add_argument("--pretrained_dir", default=str(paths.dataset_dir("nsd")))
     args = parser.parse_args()
 
-    # 根据 dataset 自动设置 data_dir 和 n_frames（如果用户未指定）
-    if args.data_dir == '/mnt/afs/share/HN_Projs/DATASETS/cc2017_dataset' and args.dataset == 'hcp':
-        args.data_dir = '/mnt/afs/share/HN_Projs/DATASETS/HCP_preprocessed'
-    if args.n_frames == 6 and args.dataset == 'hcp':
-        args.n_frames = 8
+    if args.exp == "video":
+        args.exp = f"{args.dataset}_video"
+    if args.data_dir is None:
+        args.data_dir = str(paths.dataset_dir(args.dataset))
+    if args.n_frames is None:
+        args.n_frames = 8 if args.dataset == 'hcp' else 6
 
     return args
 
@@ -176,7 +192,7 @@ def prepare_models(args, num_voxels):
 
 def prepare_unclip():
     # prep unCLIP
-    config = OmegaConf.load("./generative_models/configs/unclip6.yaml")
+    config = OmegaConf.load(paths.REPO_ROOT / "generative_models/configs/unclip6.yaml")
     config = OmegaConf.to_container(config, resolve=True)
     unclip_params = config["model"]["params"]
     network_config = unclip_params["network_config"]
@@ -201,7 +217,7 @@ def prepare_unclip():
     diffusion_engine.eval().requires_grad_(False)
     diffusion_engine.to(device)
 
-    ckpt_path = f'/mnt/afs/share/HN_Projs/DATASETS/NSD/unclip6_epoch0_step110000.ckpt'
+    ckpt_path = paths.resource("unclip6_epoch0_step110000.ckpt", args.weights_dir, args.pretrained_dir)
     ckpt = torch.load(ckpt_path, map_location='cpu')
     diffusion_engine.load_state_dict(ckpt['state_dict'])
     del ckpt
@@ -217,7 +233,7 @@ def prepare_autoenc():
         layers_per_block=2,
         sample_size=256,
     )
-    ckpt = torch.load(f'/mnt/afs/share/HN_Projs/DATASETS/NSD/sd_image_var_autoenc.pth')
+    ckpt = torch.load(paths.resource("sd_image_var_autoenc.pth", args.weights_dir, args.pretrained_dir))
     autoenc.load_state_dict(ckpt)
     autoenc.eval()
     autoenc.requires_grad_(False)
@@ -266,7 +282,7 @@ def prepare_caption_network():
             return x
 
     clip_convert = CLIPConverter()
-    state_dict = torch.load(f"/mnt/afs/share/HN_Projs/DATASETS/NSD/bigG_to_L_epoch8.pth", map_location='cpu')['model_state_dict']
+    state_dict = torch.load(paths.resource("bigG_to_L_epoch8.pth", args.weights_dir, args.pretrained_dir), map_location='cpu')['model_state_dict']
     clip_convert.load_state_dict(state_dict, strict=True)
     clip_convert.to(
         device)  # if you get OOM running this script, you can switch this to cpu and lower minibatch_size to 4
@@ -305,7 +321,7 @@ def Decoding(model,clip_features):
         embedding_cat = torch.cat((embedding_cat, next_token_embed), dim=1)
     try:
         output_list = list(tokens.squeeze().cpu().numpy())
-        output = _Tokenizer.decode(output_list)
+        output = _clip_tokenizer().decode(output_list)
 
         # output = tokenizer.decode(output_list, skip_special_tokens=True)
     except:
@@ -355,7 +371,7 @@ def inference(args, model, diffusion_engine, vae, test_dl, rank=0, world_size=1)
                 video_save = rearrange(blurry_recon_images, "b f c h w -> b c f h w")[i].cpu()
                 save_videos_grid(
                     torch.cat((video_save.unsqueeze(0), video.permute(0, 2, 1, 3, 4)[i].unsqueeze(0).cpu())),
-                    f"EXP/exp_{args.exp}/subj_{args.subj}/inference_results-{args.mode}/vis_blurry_videos/video_{index}.gif")
+                    f"{args.root_dir}/exp_{args.exp}/subj_{args.subj}/inference_results-{args.mode}/vis_blurry_videos/video_{index}.gif")
 
                 generated_text = Decoding(model.text_dec, vc3_proj[i])
                 generated_text = generated_text.replace('<|startoftext|>', '').replace('<|endoftext|>', '')
@@ -375,7 +391,7 @@ def inference(args, model, diffusion_engine, vae, test_dl, rank=0, world_size=1)
                     gt_image   = cv2.resize(
                         cv2.cvtColor((gt[0].permute(1, 2, 0).cpu().numpy() * 255).astype('uint8'),
                                      cv2.COLOR_RGB2BGR), (768, 768), interpolation=cv2.INTER_LINEAR)
-                    cv2.imwrite(f"EXP/exp_{args.exp}/subj_{args.subj}/inference_results-{args.mode}/vis_img/frame_{index}.jpg",
+                    cv2.imwrite(f"{args.root_dir}/exp_{args.exp}/subj_{args.subj}/inference_results-{args.mode}/vis_img/frame_{index}.jpg",
                                 np.concatenate((image_save, gt_image), axis=0))
 
                 im = blurry_recon_images[i]
@@ -402,9 +418,9 @@ if __name__ == "__main__":
     device = f'cuda:{local_rank}'
     print(f"rank={rank}, local_rank={local_rank}, world_size={world_size}, device={device}")
 
-    os.makedirs(f"EXP/exp_{args.exp}/subj_{args.subj}/inference_results-{args.mode}/frames_generated", exist_ok=True)
-    os.makedirs(f"EXP/exp_{args.exp}/subj_{args.subj}/inference_results-{args.mode}/vis_img", exist_ok=True)
-    os.makedirs(f"EXP/exp_{args.exp}/subj_{args.subj}/inference_results-{args.mode}/vis_blurry_videos", exist_ok=True)
+    os.makedirs(f"{args.root_dir}/exp_{args.exp}/subj_{args.subj}/inference_results-{args.mode}/frames_generated", exist_ok=True)
+    os.makedirs(f"{args.root_dir}/exp_{args.exp}/subj_{args.subj}/inference_results-{args.mode}/vis_img", exist_ok=True)
+    os.makedirs(f"{args.root_dir}/exp_{args.exp}/subj_{args.subj}/inference_results-{args.mode}/vis_blurry_videos", exist_ok=True)
 
     model_name = f'video_subj0{args.subj}'
 
@@ -427,7 +443,7 @@ if __name__ == "__main__":
 
     results = inference(args, model, diffusion_engine, vae, test_dl, rank=rank, world_size=world_size)
 
-    save_dir = f"EXP/exp_{args.exp}/subj_{args.subj}/inference_results-{args.mode}/frames_generated"
+    save_dir = f"{args.root_dir}/exp_{args.exp}/subj_{args.subj}/inference_results-{args.mode}/frames_generated"
 
     # 多卡：各 rank 保存 partial 结果，rank 0 汇总
     if world_size > 1:

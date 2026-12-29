@@ -1,14 +1,14 @@
+from pathlib import Path
 import os
-import sys
+import npp_paths as paths
 
 from generative_models.sgm.modules.diffusionmodules import model
 
-sys.path.append('generative_models/')
+
 import argparse
 import numpy as np
 from tqdm import tqdm
 import gc
-import swanlab
 import inspect
 import open_clip
 import torch
@@ -34,11 +34,6 @@ import kornia
 from kornia.augmentation.container import AugmentationSequential
 import lpips
 
-img_augment = AugmentationSequential(
-    kornia.augmentation.ColorJitter(brightness=0.4, contrast=0.4, saturation=0.4, hue=0.1, p=0.3),
-    same_on_batch=False,
-    data_keys=["input"],
-)
 
 
 def log_weight(epoch, batch, batches_per_epoch, start_epoch, period):
@@ -134,30 +129,22 @@ def prepare_data(args):
     # HCP: cls_id/key_obj_cls 以 video_id 为 key，需要传入 train/test 的 video_id 列表做 idx->key 映射
     # CC2017: cls_id 是 list，video_ids=None 时直接用 sequential idx
     if args.dataset == 'hcp':
-        # 必须使用 step6 实际切分时所用的 ids（hcp_train_ids.npy/hcp_test_ids.npy 由
-        # step6_split_dataset.py 覆盖写入，顺序与 voxel/image/text 张量的行顺序完全一致）。
-        # 不能再读旧的 hcp_train_test_split.json——那是已废弃、存在时间泄漏的随机划分，
-        # 与 group-aware 重切后的张量行顺序不匹配，会导致 cls_label / key_obj mask 错位。
-        train_ids_npy = f'{args.root_dir}/hcp_train_ids.npy'
-        test_ids_npy  = f'{args.root_dir}/hcp_test_ids.npy'
-        if os.path.exists(train_ids_npy) and os.path.exists(test_ids_npy):
-            train_video_ids = np.load(train_ids_npy).tolist()
-            test_video_ids  = np.load(test_ids_npy).tolist()
-            print(f"Loaded HCP split ids from npy: train={len(train_video_ids)}, test={len(test_video_ids)}")
+        from Data_preprocess.HCP_v3.step6_split_dataset import load_existing_ids, validate_ids
+
+        root = Path(args.root_dir)
+        if any((root / f"hcp_{part}_ids.npy").exists() for part in ("train", "test")):
+            train_video_ids, test_video_ids = load_existing_ids(root)
         else:
-            # 回退：读 step6 记录的“实际使用划分”
-            used_json = f'{args.root_dir}/hcp_train_test_split_used.json'
-            split_path = used_json if os.path.exists(used_json) else f'{args.root_dir}/hcp_train_test_split.json'
-            split_info = json.load(open(split_path))
-            train_video_ids = sorted(split_info['train'])
-            test_video_ids  = sorted(split_info['test'])
-            print(f"Loaded HCP split ids from {os.path.basename(split_path)}: "
-                  f"train={len(train_video_ids)}, test={len(test_video_ids)}")
-        # 一致性检查：video_ids 数量必须与切分后的张量行数一致，否则 idx->key 映射错位
-        assert len(train_video_ids) == len(voxel_train), \
-            f"HCP train video_ids ({len(train_video_ids)}) != voxel_train rows ({len(voxel_train)}); split/tensor mismatch"
-        assert len(test_video_ids) == len(voxel_test), \
-            f"HCP test video_ids ({len(test_video_ids)}) != voxel_test rows ({len(voxel_test)}); split/tensor mismatch"
+            metadata = root / "hcp_train_test_split_used.json"
+            if not metadata.is_file():
+                raise FileNotFoundError("Missing HCP split IDs. Run step6b followed by step6.")
+            split = json.loads(metadata.read_text(encoding="utf-8"))
+            if split.get("method") != "group_aware_block_embargo":
+                raise ValueError("Expected the group-aware HCP split")
+            train_video_ids, test_video_ids = split["train"], split["test"]
+            validate_ids(train_video_ids, test_video_ids)
+        if len(train_video_ids) != len(voxel_train) or len(test_video_ids) != len(voxel_test):
+            raise ValueError("HCP split and fMRI tensor lengths disagree.")
     else:
         train_video_ids = None
         test_video_ids  = None
@@ -185,14 +172,14 @@ def prepare_models(args, seq_len, num_voxels_list, num_classes=51):
         layers_per_block=2,
         sample_size=256,
     )
-    ckpt = torch.load(f"{args.pretrained_dir}/sd_image_var_autoenc.pth")
+    ckpt = torch.load(paths.resource("sd_image_var_autoenc.pth", args.weights_dir, args.pretrained_dir))
     autoenc.load_state_dict(ckpt)
     autoenc.eval()
     autoenc.requires_grad_(False)
     autoenc.to(device)
 
     from autoencoder.convnext import ConvnextXL
-    cnx = ConvnextXL(f"{args.pretrained_dir}/convnext_xlarge_alpha0.75_fullckpt.pth")
+    cnx = ConvnextXL(paths.resource("convnext_xlarge_alpha0.75_fullckpt.pth", args.weights_dir, args.pretrained_dir))
     cnx.requires_grad_(False)
     cnx.eval()
     cnx.to(device)
@@ -269,7 +256,7 @@ def prepare_models(args, seq_len, num_voxels_list, num_classes=51):
     print(f"\033[92m ---resuming from multi-subject pretrained ckpt--- \033[0m")
     # Bug fix: map_location='cpu' prevents all ranks from loading onto cuda:0
     checkpoint = torch.load(
-        f"/mnt/afs/250010218/HN_Projs/NeuronsV2/EXP/exp_image/subj_1/checkpoints/brain_model_multi_subject.pth",
+        args.multi_subject_ckpt,
         map_location='cpu')
     state_dict = checkpoint['model_state_dict']
     for i in range(8):
@@ -710,6 +697,50 @@ def train(args):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Model Training Configuration")
+    parser.add_argument("--model_name", type=str, default="testing")
+    parser.add_argument("--dataset", type=str, default="cc2017", choices=["cc2017", "hcp"],
+                        help="数据集: cc2017 或 hcp")
+    parser.add_argument("--subj", type=int, default=1, choices=[1, 2, 3])
+    parser.add_argument("--batch_size", type=int, default=10)
+    parser.add_argument("--mixup_pct", type=float, default=.33)
+    parser.add_argument("--prior_scale", type=float, default=30)
+    parser.add_argument("--num_epochs", type=int, default=150)
+    parser.add_argument("--n_blocks", type=int, default=4)
+    parser.add_argument("--n_frames", type=int, default=6,
+                        help="每个视频的帧数 (cc2017: 6, hcp: 8)")
+    parser.add_argument("--hidden_dim", type=int, default=1024)
+    parser.add_argument("--lr_scheduler_type", type=str, default='cycle', choices=['cycle', 'linear', 'cosine'])
+    parser.add_argument("--root_dir", type=str, default=None)
+    parser.add_argument("--weights_dir", type=str, default=str(paths.weights_root()))
+    parser.add_argument("--exp_dir", type=str, default=None)
+    parser.add_argument("--ckpt_saving", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--pretrained-model-path", type=str, default="runwayml/stable-diffusion-v1-5")
+    parser.add_argument("--pretrained_dir", type=str,
+                        default=str(paths.dataset_dir("nsd")),
+                        help="包含 sd_image_var_autoenc.pth 和 convnext_xlarge_alpha0.75_fullckpt.pth 的目录")
+    parser.add_argument("--resume_from_ckpt", type=str, default=None)
+    parser.add_argument("--auto_resume", action="store_true", default=True,
+                        help="自动从 {exp_dir}/checkpoints/brain_model_last.pth 续训（默认开启）")
+    parser.add_argument("--no_auto_resume", dest="auto_resume", action="store_false",
+                        help="关闭自动续训，强制从头训练")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--max_lr", type=float, default=3e-4)
+    paths.add_switch(parser, "use_swanlab")
+    parser.add_argument("--multi_subject", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--num_classes", type=int, default=None,
+                        help="分类头类别数 (cc2017: 51, hcp: 577)")
+    parser.add_argument("--multi_subject_ckpt", default=str(
+        paths.output_root() / "exp_image/subj_1/checkpoints/brain_model_multi_subject.pth"))
+    args = parser.parse_args()
+
+    if args.root_dir is None:
+        args.root_dir = str(paths.dataset_dir(args.dataset))
+    if args.num_classes is None:
+        args.num_classes = utils.get_num_classes(args.dataset)
+    if args.exp_dir is None:
+        args.exp_dir = str(paths.output_root() / f"exp_{args.dataset}_video/subj_{args.subj}")
+
     ### Multi-GPU config ###
     local_rank = os.getenv('RANK')
     if local_rank is None:
@@ -743,41 +774,6 @@ if __name__ == "__main__":
           "world size =", world_size, "data_type =", data_type)
     print = accelerator.print  # only print if local_rank=0
 
-    parser = argparse.ArgumentParser(description="Model Training Configuration")
-    parser.add_argument("--model_name", type=str, default="testing")
-    parser.add_argument("--dataset", type=str, default="cc2017", choices=["cc2017", "hcp"],
-                        help="数据集: cc2017 或 hcp")
-    parser.add_argument("--subj", type=int, default=1, choices=[1, 2, 3])
-    parser.add_argument("--batch_size", type=int, default=10)
-    parser.add_argument("--mixup_pct", type=float, default=.33)
-    parser.add_argument("--prior_scale", type=float, default=30)
-    parser.add_argument("--num_epochs", type=int, default=150)
-    parser.add_argument("--n_blocks", type=int, default=4)
-    parser.add_argument("--n_frames", type=int, default=6,
-                        help="每个视频的帧数 (cc2017: 6, hcp: 8)")
-    parser.add_argument("--hidden_dim", type=int, default=1024)
-    parser.add_argument("--lr_scheduler_type", type=str, default='cycle', choices=['cycle', 'linear', 'cosine'])
-    parser.add_argument("--root_dir", type=str, default='/mnt/afs/share/HN_Projs/DATASETS/cc2017_dataset')
-    parser.add_argument("--weights_dir", type=str, default='./pretrained_weights')
-    parser.add_argument("--exp_dir", type=str, default='./saved_weights_ours')
-    parser.add_argument("--ckpt_saving", action=argparse.BooleanOptionalAction, default=True)
-    parser.add_argument("--pretrained-model-path", type=str, default="runwayml/stable-diffusion-v1-5")
-    parser.add_argument("--pretrained_dir", type=str,
-                        default='/mnt/afs/share/HN_Projs/DATASETS/NSD',
-                        help="包含 sd_image_var_autoenc.pth 和 convnext_xlarge_alpha0.75_fullckpt.pth 的目录")
-    parser.add_argument("--resume_from_ckpt", type=str, default=None)
-    parser.add_argument("--auto_resume", action="store_true", default=True,
-                        help="自动从 {exp_dir}/checkpoints/brain_model_last.pth 续训（默认开启）")
-    parser.add_argument("--no_auto_resume", dest="auto_resume", action="store_false",
-                        help="关闭自动续训，强制从头训练")
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--max_lr", type=float, default=3e-4)
-    parser.add_argument("--use_swanlab", default=True)
-    parser.add_argument("--multi_subject", action=argparse.BooleanOptionalAction, default=False)
-    parser.add_argument("--num_classes", type=int, default=51,
-                        help="分类头类别数 (cc2017: 51, hcp: 577)")
-    args = parser.parse_args()
-
     utils.seed_everything(args.seed)
 
     torch.backends.cuda.enable_flash_sdp(False)
@@ -788,11 +784,13 @@ if __name__ == "__main__":
     outdir = os.path.abspath(f'{args.exp_dir}/checkpoints')
 
     if args.use_swanlab and accelerator.is_main_process:
+        import swanlab
+
         swanlab.login(api_key=os.environ.get("SWANLAB_API_KEY"))
-        swanlab_config = vars(args).copy()
+        swanlab_config = {k: v for k, v in vars(args).items() if not isinstance(v, str)}
         run_name = f"{'video_backbone'}--exp_{args.exp_dir.split('exp_')[-1]}"
         swanlab.init(
-            project="NeuronsV2",
+            project="NeuronsPlusPlus",
             name=run_name,
             config=swanlab_config,
         )

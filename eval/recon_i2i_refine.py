@@ -1,5 +1,15 @@
-import os
 import sys
+from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import npp_paths as paths
+
+# SGM config targets use the top-level sgm package.
+sys.path.insert(0, str(paths.REPO_ROOT / "generative_models"))
+
+import os
+
 import argparse
 import numpy as np
 import matplotlib.pyplot as plt
@@ -12,7 +22,7 @@ import imageio
 import cv2
 
 # SDXL unCLIP requires code from https://github.com/Stability-AI/generative-models/tree/main
-sys.path.append('generative_models/')
+
 from generative_models.sgm.models.diffusion import DiffusionEngine
 from omegaconf import OmegaConf
 from generative_models.sgm.modules.encoders.modules import FrozenOpenCLIPImageEmbedder, FrozenCLIPEmbedder, FrozenOpenCLIPEmbedder2
@@ -34,23 +44,22 @@ def parse_arg():
     parser = argparse.ArgumentParser(description="Model Training Configuration")
     parser.add_argument(
         "--model_name", type=str, default="testing",
-        help="will load ckpt for model found in ../train_logs/model_name",
     )
     parser.add_argument(
         "--data_path", type=str, default=os.getcwd(),
         help="Path to where NSD data is stored / where to download it to",
     )
     parser.add_argument(
-        "--root_dir", type=str, default='EXP',
+        "--root_dir", type=str, default=str(paths.output_root()),
     )
     parser.add_argument(
-        "--weights_dir", type=str, default='./pretrained_weights',
+        "--weights_dir", type=str, default=str(paths.weights_root()),
     )
     parser.add_argument(
-        "--data_dir", type=str, default='/mnt/afs/share/HN_Projs/DATASETS/NSD',
+        "--data_dir", type=str, default=str(paths.dataset_dir("nsd")),
     )
     parser.add_argument(
-        "--exp", type=str, default='./saved_weights',
+        "--exp", type=str, default="image",
     )
     parser.add_argument(
         "--mode", type=str, default='enhance',
@@ -79,12 +88,12 @@ def parse_arg():
 
 
 def prepare_models(args):
-    config = OmegaConf.load("generative_models/configs/unclip6.yaml")
+    config = OmegaConf.load(paths.REPO_ROOT / "generative_models/configs/unclip6.yaml")
     config = OmegaConf.to_container(config, resolve=True)
     unclip_params = config["model"]["params"]
     sampler_config = unclip_params["sampler_config"]
     sampler_config['params']['num_steps'] = 38
-    config = OmegaConf.load("generative_models/configs/inference/sd_xl_base.yaml")
+    config = OmegaConf.load(paths.REPO_ROOT / "generative_models/configs/inference/sd_xl_base.yaml")
     config = OmegaConf.to_container(config, resolve=True)
     refiner_params = config["model"]["params"]
 
@@ -95,7 +104,7 @@ def prepare_models(args):
     scale_factor = refiner_params["scale_factor"]
     disable_first_stage_autocast = refiner_params["disable_first_stage_autocast"]
 
-    base_ckpt_path = f'{args.data_dir}/zavychromaxl_v30.safetensors'
+    base_ckpt_path = paths.resource("zavychromaxl_v30.safetensors", args.weights_dir, args.data_dir)
     base_engine = DiffusionEngine(network_config=network_config,
                                   denoiser_config=denoiser_config,
                                   first_stage_config=first_stage_config,
@@ -103,7 +112,7 @@ def prepare_models(args):
                                   sampler_config=sampler_config,  # using the one defined by the unclip
                                   scale_factor=scale_factor,
                                   disable_first_stage_autocast=disable_first_stage_autocast,
-                                  ckpt_path=base_ckpt_path)
+                                  ckpt_path=str(base_ckpt_path))
     base_engine.eval().requires_grad_(False)
     base_engine.to(device)
 
@@ -282,7 +291,7 @@ if __name__ == "__main__":
 
 
 
-    model_name = f'video_subj0{args.subj}' if "v" in args.exp else f'image_subj0{args.subj}'
+    model_name = f'video_subj0{args.subj}' if args.exp.endswith("_video") else f'image_subj0{args.subj}'
 
     os.makedirs(f"{args.root_dir}/exp_{args.exp}/subj_{args.subj}/inference_results-{args.mode}/vis_img_i2i_refine", exist_ok=True)
 

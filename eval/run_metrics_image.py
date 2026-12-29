@@ -1,6 +1,13 @@
-import os, sys
+import sys
+from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import npp_paths as paths
+
+import os
 import numpy as np
-from eval_metrics_image import (cal_clip,
+from eval.eval_metrics_image import (cal_clip,
                               cal_ssim,
                               cal_alexnet,
                               cal_pixcorr,
@@ -49,7 +56,8 @@ def main(data_path, model_name, mode):
         all_blurryrecons = torch.load(f"{data_path}/{model_name}_blurryrecons.pt")
         if all_blurryrecons.shape[-1] != imsize:
             all_blurryrecons = transforms.Resize((imsize, imsize))(all_blurryrecons).float()
-        all_recons = all_recons * .7 + all_blurryrecons * .3
+        print(f"Reconstruction weight: {args.blend_weight:g}")
+        all_recons = all_recons * args.blend_weight + all_blurryrecons * (1 - args.blend_weight)
 
 
     print(f"\033[92m-------- Low-level -------- \033[0m")
@@ -91,22 +99,22 @@ def main(data_path, model_name, mode):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument("--pretrained-model-path", type=str, default="/codes/NeuroClips/Animatediff/StableDiffusion", )
-    parser.add_argument("--inference-config", type=str, default="configs/inference/inference-v1.yaml")
+    parser.add_argument("--pretrained-model-path", type=str, default="runwayml/stable-diffusion-v1-5", )
+    parser.add_argument("--inference-config", type=str, default=str(paths.REPO_ROOT / "configs/inference/inference-v1.yaml"))
     parser.add_argument(
-        "--root_dir", type=str, default='/data/cc2017_dataset',
+        "--root_dir", type=str, default=str(paths.output_root()),
     )
     parser.add_argument(
         "--exp", type=str, default='', required=True
     )
-    parser.add_argument(
-        "--use_blur", type=bool, default=True
-    )
+    paths.add_switch(parser, "use_blur", default=True)
+    parser.add_argument("--blend-weight", type=paths.blend_fraction, default=0.7,
+                        help="Weight on reconstruction (legacy 0.7, revised refined output 0.6).")
     parser.add_argument(
         "--mode", type=str, default='', required=False
     )
     parser.add_argument(
-        "--i2i_refine", type=bool, default=False, action=argparse.BooleanOptionalAction
+        "--i2i_refine", default=False, action=argparse.BooleanOptionalAction
     )
     parser.add_argument(
         "--subj", type=int, default=1,

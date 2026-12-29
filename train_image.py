@@ -1,11 +1,10 @@
 import os
-import sys
-sys.path.append('generative_models/')
+import npp_paths as paths
+
 import argparse
 import numpy as np
 from tqdm import tqdm
 import gc
-import swanlab
 import inspect
 import open_clip
 import torch
@@ -28,11 +27,6 @@ from functools import partial
 import kornia
 from kornia.augmentation.container import AugmentationSequential
 
-img_augment = AugmentationSequential(
-    kornia.augmentation.ColorJitter(brightness=0.4, contrast=0.4, saturation=0.4, hue=0.1, p=0.3),
-    same_on_batch=False,
-    data_keys=["input"],
-)
 
 
 def save_ckpt(tag, epoch, model, optimizer, lr_scheduler, losses, test_losses, lrs):
@@ -129,14 +123,14 @@ def prepare_models(args, seq_len, num_voxels_list, num_classes):
         layers_per_block=2,
         sample_size=256,
     )
-    ckpt = torch.load(f'{args.root_dir}/sd_image_var_autoenc.pth')
+    ckpt = torch.load(paths.resource("sd_image_var_autoenc.pth", args.weights_dir, args.root_dir))
     autoenc.load_state_dict(ckpt)
     autoenc.eval()
     autoenc.requires_grad_(False)
     autoenc.to(device)
 
     from autoencoder.convnext import ConvnextXL
-    cnx = ConvnextXL(f'{args.root_dir}/convnext_xlarge_alpha0.75_fullckpt.pth')
+    cnx = ConvnextXL(paths.resource("convnext_xlarge_alpha0.75_fullckpt.pth", args.weights_dir, args.root_dir))
     cnx.requires_grad_(False)
     cnx.eval()
     cnx.to(device)
@@ -198,7 +192,7 @@ def prepare_models(args, seq_len, num_voxels_list, num_classes):
 
     if not args.multi_subject:
         print(f"\033[92m ---resuming from multi-subject pretrained ckpt--- \033[0m")
-        checkpoint = torch.load(f"./EXP/exp_image/subj_1/checkpoints/brain_model_multi_subject_last.pth", map_location='cpu')
+        checkpoint = torch.load(args.multi_subject_ckpt, map_location='cpu')
         state_dict = checkpoint['model_state_dict']
         state_dict.pop(f'ridge.linears.0.weight', None)
         model.load_state_dict(state_dict, strict=False)
@@ -217,7 +211,7 @@ def prepare_models(args, seq_len, num_voxels_list, num_classes):
     model.text_dec = TextDecoder(clip_txt_emb_dim)
     model.motion_proj = MotionProj(n_frames=args.n_frames, clip_size=clip_emb_dim)
 
-    checkpoint = torch.load(f'{args.root_dir}/coco_tokens_avg_proj.pth')
+    checkpoint = torch.load(paths.resource("coco_tokens_avg_proj.pth", args.weights_dir, args.root_dir))
     model.clipproj.load_state_dict(checkpoint)
 
     for param in model.parameters():
@@ -594,6 +588,34 @@ def train(args):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Model Training Configuration")
+    parser.add_argument("--model_name", type=str, default="testing")
+    parser.add_argument("--subj", type=int, default=1, choices=[1, 2, 5, 7])
+    parser.add_argument("--batch_size", type=int, default=10)
+    parser.add_argument("--mixup_pct", type=float, default=.33)
+    parser.add_argument("--prior_scale", type=float, default=30)
+    parser.add_argument("--num_epochs", type=int, default=150)
+    parser.add_argument("--n_blocks", type=int, default=4)
+    parser.add_argument("--n_frames", type=int, default=1)
+    parser.add_argument("--hidden_dim", type=int, default=4096)
+    parser.add_argument("--lr_scheduler_type", type=str, default='cycle', choices=['cycle', 'linear', 'cosine'])
+    parser.add_argument("--root_dir", type=str, default=str(paths.dataset_dir("nsd")))
+    parser.add_argument("--weights_dir", type=str, default=str(paths.weights_root()))
+    parser.add_argument("--exp_dir", type=str, default=None)
+    parser.add_argument("--ckpt_saving", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--pretrained-model-path", type=str, default="runwayml/stable-diffusion-v1-5")
+    parser.add_argument("--resume_from_ckpt", type=str, default=None)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--max_lr", type=float, default=3e-4)
+    paths.add_switch(parser, "use_swanlab")
+    parser.add_argument("--multi_subject", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--multi_subject_ckpt", default=str(
+        paths.output_root() / "exp_image/subj_1/checkpoints/brain_model_multi_subject_last.pth"))
+    args = parser.parse_args()
+
+    if args.exp_dir is None:
+        args.exp_dir = str(paths.output_root() / f"exp_image/subj_{args.subj}")
+
     local_rank = os.getenv('RANK')
     if local_rank is None:
         local_rank = 0
@@ -626,29 +648,6 @@ if __name__ == "__main__":
           "world size =", world_size, "data_type =", data_type)
     print = accelerator.print
 
-    parser = argparse.ArgumentParser(description="Model Training Configuration")
-    parser.add_argument("--model_name", type=str, default="testing")
-    parser.add_argument("--subj", type=int, default=1, choices=[1, 2, 5, 7])
-    parser.add_argument("--batch_size", type=int, default=10)
-    parser.add_argument("--mixup_pct", type=float, default=.33)
-    parser.add_argument("--prior_scale", type=float, default=30)
-    parser.add_argument("--num_epochs", type=int, default=150)
-    parser.add_argument("--n_blocks", type=int, default=4)
-    parser.add_argument("--n_frames", type=int, default=1)
-    parser.add_argument("--hidden_dim", type=int, default=4096)
-    parser.add_argument("--lr_scheduler_type", type=str, default='cycle', choices=['cycle', 'linear', 'cosine'])
-    parser.add_argument("--root_dir", type=str, default='/mnt/afs/share/HN_Projs/DATASETS/NSD')
-    parser.add_argument("--weights_dir", type=str, default='./pretrained_weights')
-    parser.add_argument("--exp_dir", type=str, default='./saved_weights_ours')
-    parser.add_argument("--ckpt_saving", action=argparse.BooleanOptionalAction, default=True)
-    parser.add_argument("--pretrained-model-path", type=str, default="runwayml/stable-diffusion-v1-5")
-    parser.add_argument("--resume_from_ckpt", type=str, default=None)
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--max_lr", type=float, default=3e-4)
-    parser.add_argument("--use_swanlab", default=False)
-    parser.add_argument("--multi_subject", action=argparse.BooleanOptionalAction, default=False)
-    args = parser.parse_args()
-
     utils.seed_everything(args.seed)
 
     torch.backends.cuda.enable_flash_sdp(False)
@@ -659,14 +658,16 @@ if __name__ == "__main__":
     outdir = os.path.abspath(f'{args.exp_dir}/checkpoints')
 
     if args.use_swanlab and accelerator.is_main_process:
+        import swanlab
+
         swanlab.login(api_key=os.environ.get("SWANLAB_API_KEY"))
-        swanlab_config = vars(args).copy()
+        swanlab_config = {k: v for k, v in vars(args).items() if not isinstance(v, str)}
         if args.multi_subject:
             run_name = f"pretrain--exp_{args.exp_dir.split('exp_')[-1]}"
         else:
             run_name = f"finetune--exp_{args.exp_dir.split('exp_')[-1]}"
         swanlab.init(
-            project="NeuronsV2",
+            project="NeuronsPlusPlus",
             name=run_name,
             config=swanlab_config,
         )

@@ -1,14 +1,15 @@
+import logging
+
+from diffusers.utils import is_torch_version
 from diffusers.models.resnet import ResnetBlock2D, Upsample2D
-from diffusers.models.attention_processor import Attention
-from diffusers.models.unet_2d_blocks import UNetMidBlock2D, get_up_block
+from diffusers.models.attention_processor import Attention, SpatialNorm
+from diffusers.models.unet_2d_blocks import UNetMidBlock2D
 import torch
 import torch.nn as nn
 import einops
 from typing import Any, Dict, Optional, Tuple
 
-
-
-
+logger = logging.getLogger(__name__)
 
 
 def get_up_block(
@@ -41,7 +42,7 @@ def get_up_block(
 ) -> nn.Module:
     # If attn head dim is not defined, we default it to the number of heads
     if attention_head_dim is None:
-        logger.warn(
+        logger.warning(
             f"It is recommended to provide `attention_head_dim` when calling `get_up_block`. Defaulting `attention_head_dim` to {num_attention_heads}."
         )
         attention_head_dim = num_attention_heads
@@ -164,7 +165,7 @@ class AttnUpDecoderBlock2D(nn.Module):
         weights = []
 
         if attention_head_dim is None:
-            logger.warn(
+            logger.warning(
                 f"It is not recommend to pass `attention_head_dim=None`. Defaulting `attention_head_dim` to `out_channels`: {out_channels}."
             )
             attention_head_dim = out_channels
@@ -328,7 +329,7 @@ class UNetMidBlock2D(nn.Module):
         weights = []
 
         if attention_head_dim is None:
-            logger.warn(
+            logger.warning(
                 f"It is not recommend to pass `attention_head_dim=None`. Defaulting `attention_head_dim` to `in_channels`: {in_channels}."
             )
             attention_head_dim = in_channels
@@ -416,8 +417,6 @@ class DecoderVideo(nn.Module):
     Args:
         in_channels (`int`, *optional*, defaults to 3):
             The number of input channels.
-        out_channels (`int`, *optional*, defaults to 3):
-            The number of output channels.
         up_block_types (`Tuple[str, ...]`, *optional*, defaults to `("UpDecoderBlock2D",)`):
             The types of up blocks to use. See `~diffusers.models.unet_2d_blocks.get_up_block` for available options.
         block_out_channels (`Tuple[int, ...]`, *optional*, defaults to `(64,)`):
@@ -565,9 +564,8 @@ class DecoderVideo(nn.Module):
 
 
 if __name__ == "__main__":
-    model = Decoder(
+    model = DecoderVideo(
                 in_channels=64,
-                out_channels=4,
                 up_block_types=["AttnUpDecoderBlock2D","AttnUpDecoderBlock2D","AttnUpDecoderBlock2D"],
                 block_out_channels=[32, 64, 128],
                 layers_per_block=1,
