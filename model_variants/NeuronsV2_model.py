@@ -411,10 +411,6 @@ class TextDecoder(nn.Module):
     def __init__(self, prefix_size: int = 1280):
         super(TextDecoder, self).__init__()
 
-        # decoder: 4 layers transformer with 4 attention heads
-        # the decoder is not pretrained
-        # with open('./decoder_config.pkl', 'rb') as f:
-        #     config = pickle.load(f)
         self.decoder = GPT2LMHeadModel.from_pretrained("gpt2")
         self.embedding_size = self.decoder.transformer.wte.weight.shape[1]
         self.clip_project = text_MLP((prefix_size, self.embedding_size))
