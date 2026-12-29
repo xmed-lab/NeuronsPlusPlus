@@ -92,9 +92,16 @@ def plan(args, stage, devices):
         if multi:
             cmd.append("--multi_subject")
         else:
-            initial = args.multi_subject_ckpt or (
-                args.output_root / "exp_image/subj_1/checkpoints/brain_model_multi_subject.pth"
-                if video else run / "checkpoints/brain_model_multi_subject_last.pth")
+            shared_init = args.output_root / "exp_image/subj_1/checkpoints"
+            initial = args.multi_subject_ckpt
+            if initial is None:
+                if video:
+                    initial = shared_init / "brain_model_multi_subject.pth"
+                else:
+                    initial = run / "checkpoints/brain_model_multi_subject_last.pth"
+                    # HF publishes the shared image initialization under subject 1 only.
+                    if "1" not in args.stages and not initial.is_file():
+                        initial = shared_init / initial.name
             needed.append(initial)
             cmd += ["--multi_subject_ckpt", str(initial)]
         if video:

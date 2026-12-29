@@ -20,7 +20,7 @@ class Launchers(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix="npp tests ")
         self.addCleanup(directory.cleanup)
-        self.cwd = Path(directory.name)
+        self.cwd = Path(directory.name).resolve()
         self.env = dict(os.environ, NPP_PYTHON=sys.executable, CUDA_VISIBLE_DEVICES="", MASTER_PORT="29611",
                         NPP_DATA_ROOT=str(self.cwd / "datasets"),
                         NPP_OUTPUT_ROOT=str(self.cwd / "outputs"),
@@ -71,6 +71,20 @@ class Launchers(unittest.TestCase):
                 error = self.launch(f"scripts/run_{kind}.sh", stage, "enhance", "1", status=1)
                 self.assertIn(f"Stage {stage}: missing input", error)
         self.assertFalse(list(self.cwd.iterdir()))
+
+    def test_shared_initialization_for_other_subjects(self):
+        def initial(stages, *options):
+            preview = self.launch("scripts/run_image.sh", stages, "enhance", "2", "--dry-run", *options)
+            cmd = shlex.split(preview.splitlines()[-1])
+            return Path(cmd[cmd.index("--multi_subject_ckpt") + 1])
+
+        self.assertEqual(initial("2").parents[1].name, "subj_1")
+        self.assertEqual(initial("12").parents[1].name, "subj_2")
+        local = initial("12")
+        local.parent.mkdir(parents=True)
+        local.touch()
+        self.assertEqual(initial("2"), local)
+        self.assertEqual(initial("2", "--multi-subject-ckpt", "init.pth"), self.cwd / "init.pth")
 
     def test_overrides_and_blending(self):
         script = "scripts/run_image.sh"

@@ -27,7 +27,7 @@ The default experiment directories are `EXP/exp_image/subj_N`, `EXP/exp_cc2017_v
 | 6 | Refine images | Uses stages 3 and 5 and the SDXL refinement weights |
 | 7 | Score refined reconstructions | Uses `*_recons_i2i_refine.pt` and coarse reconstructions |
 
-Stage 1 needs all eight `betas_all_subj0N_fp32_renorm.hdf5` and `subj0N_behav0.pt` pairs plus the validation subject's `subj0N_behav0_test.pt`. Stage 2 needs the target subject's pair and test indices. Both use the shared NSD image, label, mask, caption and weight files in [setup](setup.md). Stage 2 looks for stage 1 in the same experiment directory. Supply `--multi-subject-ckpt PATH` to reuse a checkpoint from another directory.
+Stage 1 needs all eight `betas_all_subj0N_fp32_renorm.hdf5` and `subj0N_behav0.pt` pairs plus the validation subject's `subj0N_behav0_test.pt`. Stage 2 needs the target subject's pair and test indices. Both use the shared NSD image, label, mask, caption and weight files in [setup](setup.md). Stage 2 uses stage 1 in the same experiment directory. When running stage 2 alone without a local initialization, it falls back to the shared `exp_image/subj_1/checkpoints/brain_model_multi_subject_last.pth` from the model repository. Use `--multi-subject-ckpt PATH` to select a different file.
 
 ```bash
 bash scripts/run_image.sh 12 enhance 1
